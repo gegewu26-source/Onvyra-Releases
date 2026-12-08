@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_command_agent_panel_title">子代理进度</string>
+    <string name="chat_command_agent_preparing">正在准备分派任务…</string>
+    <string name="chat_command_agent_counts">运行中 %1$d · 排队 %2$d · 已结束 %3$d/%4$d</string>
+    <string name="chat_command_agent_no_workers">本次没有分派子任务</string>
+    <string name="chat_command_agent_stage_planning">拟定分工</string>
+    <string name="chat_command_agent_stage_delegated">执行子任务</string>
+    <string name="chat_command_agent_stage_synthesis">汇总发现</string>
+    <string name="chat_command_agent_assignment">任务：%1$s</string>
+    <string name="chat_command_agent_collapse">收起详情</string>
+    <string name="chat_command_agent_expand">展开详情</string>
+    <string name="chat_command_agent_assignments">分工</string>
+    <string name="chat_command_agent_more_workers">还有 %1$d 个</string>
+    <string name="chat_command_agent_hide_workers">收起</string>
+    <string name="chat_command_agent_activity">执行记录</string>
+    <string name="chat_command_agent_tools_read">已查阅 %1$d 项</string>
+    <string name="chat_command_agent_tools_executed">已执行 %1$d 项</string>
+    <string name="chat_command_agent_tools_count">工具调用 %1$d 项</string>
+    <string name="chat_command_agent_approval_waiting">等待确认</string>
+    <string name="chat_command_agent_hosted_search">模型内置搜索</string>
+    <string name="chat_command_agent_hosted_read">模型内置网页读取</string>
+    <string name="chat_command_agent_web_read">读取网页</string>
+    <string name="chat_command_agent_parent">父代理</string>
+    <string name="chat_command_agent_worker_task">任务</string>
+    <string name="chat_command_agent_worker_result">执行结果</string>
+    <string name="chat_command_agent_worker_error">失败原因</string>
+</resources>

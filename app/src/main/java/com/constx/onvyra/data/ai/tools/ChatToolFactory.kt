@@ -30,6 +30,8 @@ import com.constx.onvyra.data.media.MovieCatalogLookupException
 import com.constx.onvyra.data.media.parseVideoLink
 import com.constx.onvyra.data.skills.SkillManager
 import com.constx.onvyra.data.model.Assistant
+import com.constx.onvyra.data.model.Conversation
+import com.constx.onvyra.data.schedule.ScheduledTaskCreator
 import com.constx.onvyra.data.repository.ConversationRepository
 import com.constx.onvyra.data.repository.MemoryRepository
 import com.constx.onvyra.data.repository.WorkspaceRepository
@@ -76,6 +78,7 @@ class ChatToolFactory(
     private val androidControlFiles: com.constx.onvyra.data.files.FilesManager,
     private val mediaCreationService: com.constx.onvyra.service.MediaCreationService,
     private val mediaCreationRepository: com.constx.onvyra.data.repository.MediaCreationRepository,
+    private val scheduledTaskCreator: ScheduledTaskCreator,
 ) {
     private val androidControlContext = context.applicationContext
     private val netDiskRepository by lazy { NetDiskRepository(androidControlContext) }
@@ -92,18 +95,19 @@ class ChatToolFactory(
             enqueueWithDestination = { link, key ->
                 NetDiskDownloadManager.get(androidControlContext).enqueue(link, expectedDestinationKey = key)
             },
+            save = { session, file -> netDiskProviderMutex.withLock { netDiskRepository.save(session, file) } },
         )
     }
     private val webFetchTool = createWebFetchTool(WebPageFetcher(httpClient, AndroidDynamicWebPageRenderer(context)))
     private val videoPreviewResolver = VideoPreviewResolver(context, httpClient)
-    private val videoResolveTool = createVideoResolveTool { url ->
-        videoPreviewResolver.resolve(parseVideoLink(url) ?: VideoLink(url, VideoPlatform.OTHER), enhanced = true)
+    internal val videoResolveTool = createVideoResolveTool { url ->
+        videoPreviewResolver.resolveDirect(parseVideoLink(url) ?: VideoLink(url, VideoPlatform.OTHER))
     }
     private val movieSourceRegistry = MovieCatalogSourceRegistry.get(context)
     private val movieSourceDiscovery = MovieCatalogSourceDiscovery(context, httpClient, movieSourceRegistry)
     private val movieCatalogClient = MovieCatalogClient(httpClient, extraSources = { movieSourceRegistry.all() }, context = context)
     private val moviePlaybackResolver = MoviePlaybackResolver(movieCatalogClient) { url ->
-        videoPreviewResolver.resolve(parseVideoLink(url) ?: VideoLink(url, VideoPlatform.OTHER), enhanced = true)
+        videoPreviewResolver.resolveDirect(parseVideoLink(url) ?: VideoLink(url, VideoPlatform.OTHER))
     }
 
     suspend fun createTools(
@@ -117,6 +121,7 @@ class ChatToolFactory(
         shouldReplan: () -> Boolean = { false },
         latestUserInstruction: () -> me.rerere.ai.ui.UIMessage? = { null },
         requestRevision: () -> Long = { 0L },
+        scheduledTaskConversation: Conversation? = null,
     ): List<Tool> = buildList {
         com.constx.onvyra.security.AppIntegrity.requireTrusted()
         val media = ChatMediaRegistry(androidControlOwner,
@@ -161,6 +166,20 @@ class ChatToolFactory(
         }
         add(webFetchTool)
         addAll(createNetDiskTools(netDiskChatCoordinator, androidControlOwner))
+        if (scheduledTaskConversation != null) {
+            add(createScheduledTaskTool(
+                latestUserInstruction = latestUserInstruction,
+                create = { draft, requestId ->
+                    check(!shouldReplan()) { "用户已更新要求，请根据最新要求重新安排任务" }
+                    scheduledTaskCreator.create(
+                        draft = draft,
+                        assistantId = scheduledTaskConversation.assistantId,
+                        requestId = "$androidControlOwner:$requestId",
+                        conversation = scheduledTaskConversation,
+                    )
+                },
+            ))
+        }
         createNativeChatImageTool(settings, model, requestRevision, generateWithMediaReferences)?.let(::add)
         if (me.rerere.ai.provider.ModelAbility.TOOL in model.abilities) {
             addAll(createMediaGenerationTools(settings,
@@ -273,6 +292,25 @@ class ChatToolFactory(
                 )
             )
         }
+    }
+
+    internal suspend fun createReadOnlyTools(
+        settings: Settings,
+        assistant: Assistant,
+        workspaceCwd: String? = null,
+        readContextHistory: (suspend () -> List<UIMessage>)? = null,
+    ): List<Tool> = buildList {
+        com.constx.onvyra.security.AppIntegrity.requireTrusted()
+        add(localTools.askUserTool)
+        add(webFetchTool)
+        if (assistant.enableWebSearch) {
+            addAll(createSearchTools(settings).filter { it.name == "search_web" })
+        }
+        if (readContextHistory != null) {
+            add(createContextHistoryTool(readContextHistory))
+        }
+        addAll(createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), workspaceCwd)
+            .filter { it.name == "workspace_read_file" })
     }
 
     private suspend fun createWorkspaceToolsIfReady(workspaceId: String?, cwd: String?): List<Tool> {

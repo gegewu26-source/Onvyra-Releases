@@ -8,12 +8,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppUpdateManifestTest {
+    @Test fun githubUpdatesUseTheOnvyraReleaseRepository() {
+        assertEquals("$repository/releases", AppUpdateSource.RELEASES_URL)
+        assertEquals(downloadBase, AppUpdateSource.DOWNLOAD_BASE_URL)
+        assertEquals(
+            "https://raw.githubusercontent.com/gegewu26-source/Onvyra-Releases/main/onvyra-updates/latest.json",
+            AppUpdateSource.MANIFEST_URL,
+        )
+    }
+
     @Test fun ownerSignedReleasePreservesGroupedNotesAndSelectsDeviceAbi() {
         val release = verifier.verify(envelope(payload()))
         assertEquals(229L, release.versionCode)
         assertEquals("fix", release.changes.single().type)
         assertEquals("A real repair", release.changes.single().items.single())
         assertEquals("arm64-v8a", release.downloadFor(listOf("arm64-v8a", "armeabi-v7a"))?.abi)
+        assertEquals(downloadBase + "v2.5.6-reader.38/arm64-v8a.apk",
+            release.downloadFor(listOf("arm64-v8a"))?.url)
         assertEquals("universal", release.downloadFor(listOf("riscv64"))?.abi)
     }
 
@@ -27,7 +38,7 @@ class AppUpdateManifestTest {
 
     @Test fun anotherSigningKeyCannotAuthorizeAnUpdate() {
         val other = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-        val verifierWithAnotherKey = AppUpdateManifestVerifier(Base64.getEncoder().encodeToString(other.public.encoded), origin)
+        val verifierWithAnotherKey = AppUpdateManifestVerifier(Base64.getEncoder().encodeToString(other.public.encoded), downloadBase)
         rejected { verifierWithAnotherKey.verify(envelope(payload())) }
     }
 
@@ -37,17 +48,27 @@ class AppUpdateManifestTest {
         }
     }
 
-    @Test fun signedDownloadCannotEscapeTheTrustedHttpsReleaseDirectory() {
+    @Test fun signedDownloadCannotEscapeTheTrustedGitHubRepositoryReleaseDirectory() {
+        val apk = downloadBase + "v2.5.6-reader.38/arm64-v8a.apk"
         for (url in listOf(
-            "http://updates.example/onvyra-updates/releases/229/app.apk",
-            "https://evil.example/onvyra-updates/releases/229/app.apk",
-            "https://updates.example:444/onvyra-updates/releases/229/app.apk",
-            "https://user@updates.example/onvyra-updates/releases/229/app.apk",
-            "https://updates.example/onvyra-updates/releases/../secret.apk",
-            "https://updates.example/onvyra-updates/releases/%2e%2e/secret.apk",
-            "https://updates.example/onvyra-updates/releases/229/app.apk?next=https://evil.example",
-            "https://updates.example/other/app.apk",
-            "https://updates.example/onvyra-updates/releases/229/app.html",
+            apk.replace("https://", "http://"),
+            apk.replace("github.com", "other.example"),
+            apk.replace("github.com", "github.com:8443"),
+            apk.replace("github.com", "username@github.com"),
+            apk.replace("gegewu26-source/", "another-owner/"),
+            apk.replace("Onvyra-Releases/", "Onvyra-Releases-Other/"),
+            "$repository/releases/latest/download/arm64-v8a.apk",
+            "$repository/onvyra-updates/releases/229/arm64-v8a.apk",
+            downloadBase + "arm64-v8a.apk",
+            downloadBase + "/arm64-v8a.apk",
+            downloadBase + "v2.5.6-reader.38/assets/arm64-v8a.apk",
+            downloadBase + "../arm64-v8a.apk",
+            downloadBase + "v2.5.6-reader.38/%2E%2e.apk",
+            downloadBase + "v2.5.6-reader.38/file%2Fname.apk",
+            downloadBase + "v2.5.6-reader.38/file\\name.apk",
+            downloadBase + "v2.5.6-reader.38/notes.md",
+            "$apk?download=1",
+            "$apk#download",
         )) {
             rejected { verifier.verify(envelope(payload(downloads = JsonArray(listOf(download("arm64-v8a", url)))))) }
         }
@@ -116,7 +137,7 @@ class AppUpdateManifestTest {
         put("downloads", downloads)
     }
 
-    private fun download(abi: String, url: String = "$origin/onvyra-updates/releases/229/$abi.apk") = buildJsonObject {
+    private fun download(abi: String, url: String = downloadBase + "v2.5.6-reader.38/$abi.apk") = buildJsonObject {
         put("abi", abi); put("url", url); put("sha256", "a".repeat(64)); put("sizeBytes", 85_000_000)
     }
 
@@ -134,8 +155,9 @@ class AppUpdateManifestTest {
     }
 
     companion object {
-        private const val origin = "https://updates.example"
+        private const val repository = "https://github.com/gegewu26-source/Onvyra-Releases"
+        private const val downloadBase = "$repository/releases/download/"
         private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-        private val verifier = AppUpdateManifestVerifier(Base64.getEncoder().encodeToString(keys.public.encoded), origin)
+        private val verifier = AppUpdateManifestVerifier(Base64.getEncoder().encodeToString(keys.public.encoded), downloadBase)
     }
 }

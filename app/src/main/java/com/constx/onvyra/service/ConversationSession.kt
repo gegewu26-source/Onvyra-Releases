@@ -14,9 +14,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
+import com.constx.onvyra.data.ai.agentWorkerName
 import com.constx.onvyra.data.ai.compression.invalidateChangedContextCheckpoints
+import com.constx.onvyra.data.ai.compression.SummaryPreparation
 import com.constx.onvyra.data.model.Conversation
+import com.constx.onvyra.data.model.clearTaskAnswerMarker
+import com.constx.onvyra.data.model.isAwaitingTaskAnswer
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
@@ -42,6 +49,7 @@ class ConversationSession(
     private var pendingChatConfiguration: Job? = null
     private val persistenceMutex = Mutex()
     internal val compressionMutex = Mutex()
+    internal val summaryPreparation = SummaryPreparation(scope)
     // Guarded by compressionMutex. A failed summary should not be retried at every tool boundary.
     internal var failedAutoCompressionRun: Any? = null
     @Volatile
@@ -49,6 +57,8 @@ class ConversationSession(
     val messageQueue = MessageQueue()
     val steering = com.constx.onvyra.data.ai.GenerationSteering()
     internal val questionAnswers = QuestionAnswerRegistry()
+    internal val agentToolApprovals = AgentToolApprovalRegistry()
+    internal val agentToolEffects = Mutex()
     @Volatile internal var questionAnswerRun: Any? = null
 
     // 页面切换和 SSE 重连只加载一次；活跃 session 的内存状态始终优先。
@@ -66,8 +76,40 @@ class ConversationSession(
     @Synchronized
     fun updateConversation(conversation: Conversation) {
         require(conversation.id == id)
+        if (conversation.assistantId != _state.value.assistantId || conversation.config != _state.value.config)
+            summaryPreparation.clear()
         _state.value = invalidateChangedContextCheckpoints(_state.value, conversation)
         initialized = true
+    }
+
+    /** Only the selected final text can change here: no file references, tool receipts or checkpoint prefixes change. */
+    @Synchronized
+    internal fun tryUpdateStreamingText(incoming: List<UIMessage>): Boolean {
+        val current = _state.value
+        val nodes = current.messageNodes
+        if (incoming.isEmpty() || incoming.size != nodes.size) return false
+        val index = nodes.lastIndex
+        val node = nodes[index]
+        val previous = node.currentMessage
+        val reply = incoming[index]
+        if (reply.id != previous.id || previous.role != MessageRole.ASSISTANT || reply.role != MessageRole.ASSISTANT ||
+            previous.isContextCheckpoint || reply.isContextCheckpoint) return false
+        fun plain(part: UIMessagePart) = part is UIMessagePart.Text || part is UIMessagePart.Reasoning
+        if (!previous.parts.all(::plain) || !reply.parts.all(::plain)) return false
+        // A buffered frame can race a branch switch, an edit or a tool answer. IDs alone don't prove the prefix matches.
+        for (i in 0 until index) {
+            if (incoming[i] != nodes[i].currentMessage) return false
+        }
+        val merged = reply.withTranslationFrom(previous)
+        if (merged != previous) {
+            val candidates = node.messages.toMutableList()
+            candidates[node.selectIndex] = merged
+            val updated = nodes.toMutableList()
+            updated[index] = node.copy(messages = candidates)
+            _state.value = current.copy(messageNodes = updated)
+        }
+        initialized = true
+        return true
     }
 
     /** Whole snapshots and translation-only commits must reach storage in the same order. */
@@ -179,7 +221,12 @@ class ConversationSession(
                                 message.copy(parts = message.parts.filterNot {
                                     it is me.rerere.ai.ui.UIMessagePart.Image && it.url.startsWith("data:")
                                 }) else message
-                            val finished = safeMessage.finishReasoning()
+                            val finished = safeMessage.copy(parts = safeMessage.parts.map { part ->
+                                if (part is UIMessagePart.Tool && part.agentWorkerName() != null &&
+                                    (!part.isExecuted || part.isAwaitingTaskAnswer)) {
+                                    interruptedGenerationTool(part).clearTaskAnswerMarker()
+                                } else part
+                            }).finishReasoning()
                             if (message.id == messageId) finished.copy(finishedAt = finishedAt) else finished
                         })
                     },
@@ -203,6 +250,7 @@ class ConversationSession(
 
     // 生成任务（内聚在 session 中）
     private val _generationJob = MutableStateFlow<Job?>(null)
+    internal val agentRun = MutableStateFlow<com.constx.onvyra.data.model.ChatAgentRun?>(null)
     private val activeJobs = mutableSetOf<Job>()
     private var generationRun: Any = Any()
     private var generationRunStopped = false
@@ -244,6 +292,7 @@ class ConversationSession(
                 if (!cancelPrevious && cause is CancellationException) previous?.cancel()
                 // A replaced job must not clear or advance its successor.
                 if (_generationJob.compareAndSet(job, null)) {
+                    agentRun.value = null
                     onGenerationFinished(id, cause)
                     if (refCount.get() <= 0) scheduleIdleCheck()
                 }
@@ -264,6 +313,10 @@ class ConversationSession(
     @Synchronized
     internal fun isGenerationRun(token: Any): Boolean = generationRun === token
 
+    @Synchronized
+    internal fun canRunAgentTool(token: Any): Boolean =
+        generationRun === token && !generationRunStopped && _generationJob.value?.isActive == true
+
     /** Called synchronously by the owned phone window's close action; performs no I/O. */
     @Synchronized
     internal fun cancelGenerationRun(token: Any): List<Job>? {
@@ -275,6 +328,7 @@ class ConversationSession(
 
     @Synchronized
     fun cancelJobs(): List<Job> = activeJobs.toList().also { jobs ->
+        summaryPreparation.clear()
         // Cancel waiters first so a predecessor finishing cannot start the next approval.
         jobs.asReversed().forEach { it.cancel() }
     }

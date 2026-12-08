@@ -24,4 +24,6 @@ data class NetDiskDownloadTask(
     val destinationTreeUri: String? = null,
     val destinationLabel: String? = null,
     val publicationPending: Boolean = false,
+    val peakActiveConnections: Int = 0,
+    val lastHttpStatus: Int? = null,
 )

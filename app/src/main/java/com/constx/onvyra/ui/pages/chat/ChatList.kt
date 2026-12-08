@@ -54,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -103,6 +104,8 @@ import com.constx.onvyra.data.model.MessageNode
 import com.constx.onvyra.data.model.withConversation
 import com.constx.onvyra.service.ChatError
 import com.constx.onvyra.ui.components.message.ChatMessage
+import com.constx.onvyra.ui.components.message.ChatVideoPlaybackRetention
+import com.constx.onvyra.ui.components.message.LocalChatVideoPlaybackRetention
 import com.constx.onvyra.ui.components.ui.ErrorCardsDisplay
 import com.constx.onvyra.ui.components.ui.RabbitLoadingIndicator
 import com.constx.onvyra.ui.hooks.ImeLazyListAutoScroller
@@ -145,6 +148,10 @@ fun ChatList(
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     pendingSteeringMessages: List<MessageNode> = emptyList(),
 ) {
+    val playbackRetention = remember(conversation.id) { ChatVideoPlaybackRetention() }
+    DisposableEffect(playbackRetention) {
+        onDispose { playbackRetention.close() }
+    }
     AnimatedContent(
         targetState = previewMode,
         label = "ChatListMode",
@@ -162,32 +169,34 @@ fun ChatList(
                 animatedVisibilityScope = this@AnimatedContent,
             )
         } else {
-            ChatListNormal(
-                innerPadding = innerPadding,
-                conversation = conversation,
-                pendingSteeringMessages = pendingSteeringMessages,
-                state = state,
-                loading = loading,
-                processingStatus = processingStatus,
-                settings = settings,
-                hazeState = hazeState,
-                errors = errors,
-                onDismissError = onDismissError,
-                onClearAllErrors = onClearAllErrors,
-                onRegenerate = onRegenerate,
-                onEdit = onEdit,
-                onForkMessage = onForkMessage,
-                onDelete = onDelete,
-                onUpdateMessage = onUpdateMessage,
-                onClickSuggestion = onClickSuggestion,
-                onTranslate = onTranslate,
-                onClearTranslation = onClearTranslation,
-                animatedVisibilityScope = this@AnimatedContent,
-                onToolApproval = onToolApproval,
-                onToolAnswer = onToolAnswer,
-                onToggleFavorite = onToggleFavorite,
-                onConversationSystemPromptChange = onConversationSystemPromptChange,
-            )
+            CompositionLocalProvider(LocalChatVideoPlaybackRetention provides playbackRetention) {
+                ChatListNormal(
+                    innerPadding = innerPadding,
+                    conversation = conversation,
+                    pendingSteeringMessages = pendingSteeringMessages,
+                    state = state,
+                    loading = loading,
+                    processingStatus = processingStatus,
+                    settings = settings,
+                    hazeState = hazeState,
+                    errors = errors,
+                    onDismissError = onDismissError,
+                    onClearAllErrors = onClearAllErrors,
+                    onRegenerate = onRegenerate,
+                    onEdit = onEdit,
+                    onForkMessage = onForkMessage,
+                    onDelete = onDelete,
+                    onUpdateMessage = onUpdateMessage,
+                    onClickSuggestion = onClickSuggestion,
+                    onTranslate = onTranslate,
+                    onClearTranslation = onClearTranslation,
+                    animatedVisibilityScope = this@AnimatedContent,
+                    onToolApproval = onToolApproval,
+                    onToolAnswer = onToolAnswer,
+                    onToggleFavorite = onToggleFavorite,
+                    onConversationSystemPromptChange = onConversationSystemPromptChange,
+                )
+            }
         }
     }
 }

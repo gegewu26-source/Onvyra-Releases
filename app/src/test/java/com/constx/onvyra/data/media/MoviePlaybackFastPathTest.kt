@@ -5,6 +5,8 @@ import java.net.Proxy
 import java.net.ServerSocket
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.lastOrNull
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -18,8 +20,8 @@ class MoviePlaybackFastPathTest {
         """{"list":[{"vod_id":"$id","vod_name":"$title","vod_year":"$year","type_name":"科幻片","vod_play_from":"sd${'$'}${'$'}${'$'}hd","vod_play_url":"正片${'$'}https://cdn.example.org/$path-sd.m3u8${'$'}${'$'}${'$'}正片${'$'}https://cdn.example.org/$path-hd.m3u8"}]}"""
 
     @Test fun noYearPreferredExactKnownEditionReturnsWithoutWaitingForTheOtherCatalog() = runBlocking {
-        val otherCalls = AtomicInteger()
-        Server { path -> if (path.contains("/other")) { otherCalls.incrementAndGet(); Thread.sleep(4_000) }; metadata() }.use { server ->
+        val otherCompletions = AtomicInteger()
+        Server { path -> if (path.contains("/other")) { Thread.sleep(4_000); otherCompletions.incrementAndGet() }; metadata() }.use { server ->
             val catalog = MovieCatalogClient(http, listOf(
                 MovieCatalogSource("other", "Other", "${server.url}/other"),
                 MovieCatalogSource("wsyzy", "Preferred", "${server.url}/preferred"),
@@ -28,8 +30,32 @@ class MoviePlaybackFastPathTest {
             val selected = withTimeout(1_500) { resolver.searchAndResolve("流浪地球") }
             assertEquals("wsyzy", selected.item.sourceId)
             assertEquals(2019, selected.item.year)
-            assertEquals(0, otherCalls.get())
+            assertEquals(0, otherCompletions.get())
             assertEquals(setOf("wsyzy"), selected.searchReport!!.attemptedSourceIds)
+        }
+    }
+
+    @Test fun slowStreamValidationDoesNotHoldUpAnotherCatalogForTheSameEdition() = runBlocking {
+        val slowStarted = CompletableDeferred<Unit>()
+        val slowCancelled = CompletableDeferred<Unit>()
+        Server { path -> metadata(path = if (path.contains("/preferred")) "slow" else "fast") }.use { server ->
+            val catalog = MovieCatalogClient(http, listOf(
+                MovieCatalogSource("wsyzy", "Preferred", "${server.url}/preferred"),
+                MovieCatalogSource("other", "Other", "${server.url}/other"),
+            ))
+            val resolver = MoviePlaybackResolver(catalog) { url ->
+                if ("/slow-" in url) {
+                    slowStarted.complete(Unit)
+                    try { awaitCancellation() }
+                    finally { slowCancelled.complete(Unit) }
+                }
+                slowStarted.await()
+                VideoPlaybackSource(url, VideoPlaybackKind.DIRECT)
+            }
+            val selected = withTimeout(3_000) { resolver.searchAndResolve("流浪地球", year = 2019) }
+            assertEquals("other", selected.item.sourceId)
+            assertEquals(2019, selected.item.year)
+            assertTrue(slowCancelled.isCompleted)
         }
     }
 

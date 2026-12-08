@@ -31,7 +31,8 @@ internal fun planContextCompression(
         .coerceAtMost(messages.lastIndex)
     if (recentTokenBudget != null) {
         var recentTokens = 0L
-        for (i in messages.lastIndex downTo start + 1) {
+        // Earlier messages are already before the cut and cannot increase it.
+        for (i in messages.lastIndex downTo cut) {
             val tokens = estimateTextTokens(renderCompressionMessage(messages[i]))
             if (recentTokens + tokens > recentTokenBudget && i < messages.lastIndex) {
                 cut = maxOf(cut, i + 1)
@@ -54,7 +55,7 @@ internal fun unchangedCompressionPrefix(
     current: List<UIMessage>,
     cutIndex: Int,
 ): Boolean {
-    if (current.size < cutIndex) return false
+    if (current.size < cutIndex || source.size < cutIndex) return false
     require(cutIndex >= 0) { "Requested element count $cutIndex is less than zero." }
     val sourceMessages = source.iterator()
     val currentMessages = current.iterator()
@@ -62,7 +63,8 @@ internal fun unchangedCompressionPrefix(
         val before = sourceMessages.next()
         val after = currentMessages.next()
         if (before.id != after.id || before.role != after.role || before.parts != after.parts ||
-            before.isContextCheckpoint != after.isContextCheckpoint
+            before.annotations != after.annotations || before.isContextCheckpoint != after.isContextCheckpoint ||
+            before.contextCheckpointInvalidated != after.contextCheckpointInvalidated
         ) return false
     }
     return true
@@ -79,7 +81,10 @@ internal data class AutoCompressionBudget(
     val threshold: Long,
     val summaryTokens: Int,
     val hasCustomThreshold: Boolean = false,
-)
+) {
+    // Ceiling of 98% of the effective threshold, including the model's existing output reserve.
+    val preparationThreshold: Long get() = threshold - threshold / 50
+}
 
 /** Use the existing per-model context setting, including custom proxy models. */
 internal fun autoCompressionBudget(
@@ -98,26 +103,33 @@ internal fun autoCompressionBudget(
     )
 }
 
-internal fun shouldAutoCompress(
+internal enum class CompressionStage { BELOW, PREPARE, COMMIT }
+
+internal fun AutoCompressionBudget.stage(tokens: Long): CompressionStage = when {
+    tokens >= threshold -> CompressionStage.COMMIT
+    tokens >= preparationThreshold -> CompressionStage.PREPARE
+    else -> CompressionStage.BELOW
+}
+
+internal fun autoCompressionStage(
     source: List<UIMessage>,
     preparedInput: List<UIMessage>,
     tools: List<Tool>,
     model: Model,
     budget: AutoCompressionBudget,
     messageLimit: Int,
-): Boolean {
+): CompressionStage {
     val active = source.limitContext(0)
     if (!budget.hasCustomThreshold && messageLimit > 0 &&
         active.count { !it.isContextCheckpoint } > messageLimit
-    ) return true
+    ) return CompressionStage.COMMIT
 
     // Use the same provider-confirmed input + output count as the context indicator.
     // Local estimates can significantly overcount translated text and tool schemas,
     // so only use them to trigger when the provider has not reported usable counts.
     val confirmed = previousConfirmedContextTokens(active, model)
-        ?: return estimateRequestTokens(preparedInput, tools) >= budget.threshold
-    if (confirmed < budget.threshold) return false
-    if (ModelAbility.TOOL !in model.abilities) return true
+        ?: return budget.stage(estimateRequestTokens(preparedInput, tools))
+    if (confirmed < budget.preparationThreshold || ModelAbility.TOOL !in model.abilities) return budget.stage(confirmed)
 
     // A narrower tool declaration set can reduce the next text-only request.
     // Do not compact it solely because the preceding, larger request was full.
@@ -142,8 +154,13 @@ internal fun shouldAutoCompress(
                 part is UIMessagePart.Image || part is UIMessagePart.Tool && part.output.any { it is UIMessagePart.Image }
             }
         }
-    return !changedTextOnlyMcpSet || estimateRequestTokens(preparedInput, tools) >= budget.threshold
+    return budget.stage(if (changedTextOnlyMcpSet) minOf(confirmed, estimateRequestTokens(preparedInput, tools)) else confirmed)
 }
+
+internal fun shouldAutoCompress(
+    source: List<UIMessage>, preparedInput: List<UIMessage>, tools: List<Tool>, model: Model,
+    budget: AutoCompressionBudget, messageLimit: Int,
+): Boolean = autoCompressionStage(source, preparedInput, tools, model, budget, messageLimit) == CompressionStage.COMMIT
 
 internal fun Conversation.compressionPrefixMatches(source: List<UIMessage>, cutIndex: Int): Boolean =
     unchangedCompressionPrefix(source, currentMessages, cutIndex)

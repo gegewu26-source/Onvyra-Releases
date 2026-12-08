@@ -5,6 +5,22 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class VideoViewportSizingTest {
+    @Test fun inlinePlayerUsesTheDetectedVideoShapeWithinTheChatWindow() {
+        assertEquals(VideoViewportSize(360f, 202.5f), inlineVideoViewport(360f, 800f, null))
+        assertEquals(VideoViewportSize(360f, 360f), inlineVideoViewport(360f, 800f, 1f))
+        val portrait = inlineVideoViewport(360f, 800f, PORTRAIT_VIDEO_ASPECT_RATIO)
+        assertEquals(560f, portrait.height, .001f)
+        assertEquals(PORTRAIT_VIDEO_ASPECT_RATIO, portrait.width / portrait.height, .001f)
+    }
+
+    @Test fun unusuallyShapedVideoLeavesRoomForPlaybackControls() {
+        val wide = inlineVideoViewport(360f, 800f, aspectRatio = 5f)
+        assertEquals(VideoViewportSize(360f, 132f), wide)
+        val narrow = inlineVideoViewport(170f, 350f, aspectRatio = .25f)
+        assertEquals(170f, narrow.width, .001f)
+        assertEquals(245f, narrow.height, .001f)
+    }
+
     @Test fun cinemaAndPortraitRatiosComeFromTheActualPicture() {
         assertEquals(1080f / 412f, videoDisplayAspectRatio(1080, 412)!!, .0001f)
         assertEquals(9f / 16f, videoDisplayAspectRatio(1080, 1920)!!, .0001f)

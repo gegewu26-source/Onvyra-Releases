@@ -10,6 +10,7 @@ import com.constx.onvyra.data.event.AppEventBus
 import com.constx.onvyra.service.ChatNotificationManager
 import com.constx.onvyra.service.ChatService
 import com.constx.onvyra.data.schedule.ScheduledTaskRepository
+import com.constx.onvyra.data.schedule.ScheduledTaskCreator
 import com.constx.onvyra.service.MediaCreationService
 import com.constx.onvyra.ui.pages.extensions.workspace.WorkspaceTerminalSessionManager
 import com.constx.onvyra.utils.EmojiData
@@ -23,6 +24,7 @@ import org.koin.dsl.module
 
 val appModule = module {
     single { ScheduledTaskRepository(get(), get(), get()) }
+    single { ScheduledTaskCreator(get(), get(), get()) }
     single<Json> { JsonInstant }
 
     single {
@@ -86,6 +88,7 @@ val appModule = module {
             androidControlFiles = get(),
             mediaCreationService = get(),
             mediaCreationRepository = get(),
+            scheduledTaskCreator = get(),
         )
     }
 

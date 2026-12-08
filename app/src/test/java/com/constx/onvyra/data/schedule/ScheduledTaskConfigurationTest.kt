@@ -4,6 +4,10 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import com.constx.onvyra.data.datastore.Settings
 import com.constx.onvyra.data.model.Assistant
+import com.constx.onvyra.data.model.Conversation
+import com.constx.onvyra.data.model.ConversationConfig
+import me.rerere.ai.provider.BuiltInTools
+import kotlin.uuid.Uuid
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -70,5 +74,107 @@ class ScheduledTaskConfigurationTest {
         val changed = settings.copy(assistantId = otherAssistant.id, assistants = listOf(assistant.copy(chatModelId = otherModel.id), otherAssistant))
         requireScheduledTaskConfiguration(task, changed)
         assertEquals(model.id, task.conversationConfig!!.chatModelId)
+    }
+
+    @Test fun creationFromAChatKeepsItsModelSearchAndSkillsOverrides() {
+        val config = ConversationConfig(
+            chatModelId = otherModel.id,
+            enableWebSearch = true,
+            builtInSearch = true,
+            enabledSkills = setOf("example-skill"),
+        )
+        val conversation = Conversation.ofId(Uuid.random(), assistant.id).copy(config = config)
+        val task = snapshotScheduledTask(
+            ScheduledTask(title = "news", assistantId = assistant.id.toString(), prompt = "news", firstRunAtMillis = 1_000),
+            settings,
+            conversation,
+        )
+        assertEquals(otherModel.id.toString(), task.modelId)
+        assertEquals(otherProvider.id.toString(), task.providerId)
+        assertEquals(config, task.conversationConfig)
+        requireScheduledTaskConfiguration(task, settings)
+    }
+
+    @Test fun chatBuiltInSearchOverrideDoesNotChangeTheProviderModelFingerprint() {
+        val searchable = model.copy(tools = setOf(BuiltInTools.Search))
+        val configured = settings.copy(providers = listOf(provider.copy(models = listOf(searchable)), otherProvider))
+        val config = ConversationConfig(chatModelId = model.id, builtInSearch = false)
+        val task = snapshotScheduledTask(
+            ScheduledTask(title = "news", assistantId = assistant.id.toString(), prompt = "news", firstRunAtMillis = 1_000),
+            configured,
+            Conversation.ofId(Uuid.random(), assistant.id).copy(config = config),
+        )
+        assertFalse(task.conversationConfig!!.builtInSearch)
+        requireScheduledTaskConfiguration(task, configured)
+    }
+
+    @Test fun anotherAssistantConversationCannotBeAttachedToATask() {
+        assertThrows(IllegalArgumentException::class.java) {
+            snapshotScheduledTask(
+                ScheduledTask(title = "test", assistantId = assistant.id.toString(), prompt = "test", firstRunAtMillis = 1_000),
+                settings,
+                Conversation.ofId(Uuid.random(), otherAssistant.id),
+            )
+        }
+    }
+
+    @Test fun deletedChatOverrideModelCannotFallbackToTheAssistantDefault() {
+        val source = Conversation.ofId(Uuid.random(), assistant.id)
+            .copy(config = ConversationConfig(chatModelId = Uuid.random()))
+        assertThrows(IllegalStateException::class.java) {
+            snapshotScheduledTask(
+                ScheduledTask(title = "test", assistantId = assistant.id.toString(), prompt = "test", firstRunAtMillis = 1_000),
+                settings,
+                source,
+            )
+        }
+    }
+
+    @Test fun sourceConfigWithoutAModelIsBoundToAValidSelectedModel() {
+        val source = Conversation.ofId(Uuid.random(), assistant.id)
+            .copy(config = ConversationConfig(enableWebSearch = true))
+        val task = snapshotScheduledTask(
+            ScheduledTask(title = "test", assistantId = assistant.id.toString(), prompt = "test", firstRunAtMillis = 1_000),
+            settings,
+            source,
+        )
+        assertEquals(model.id, task.conversationConfig!!.chatModelId)
+        assertTrue(task.conversationConfig!!.enableWebSearch)
+        requireScheduledTaskConfiguration(task, settings)
+    }
+
+    @Test fun editingTitleAndTimeKeepsAChatTasksModelSearchAndSkills() {
+        val source = Conversation.ofId(Uuid.random(), assistant.id).copy(config = ConversationConfig(
+            chatModelId = otherModel.id, enableWebSearch = true, enabledSkills = setOf("example-skill"),
+        ))
+        val previous = snapshotScheduledTask(
+            ScheduledTask(title = "news", assistantId = assistant.id.toString(), prompt = "news", firstRunAtMillis = 1_000),
+            settings, source,
+        )
+        val edited = previous.copy(title = "new title", firstRunAtMillis = 2_000)
+        val saved = snapshotScheduledTask(edited, settings, scheduledTaskEditSource(edited, previous, settings))
+        assertEquals(previous.conversationConfig, saved.conversationConfig)
+        assertEquals(otherModel.id.toString(), saved.modelId)
+        assertEquals("new title", saved.title)
+        assertEquals(2_000L, saved.firstRunAtMillis)
+    }
+
+    @Test fun explicitlySavingAnEditRefreshesChangedProviderWhileKeepingTheChosenModel() {
+        val previous = snapshot()
+        val changed = settings.copy(providers = listOf(provider.copy(baseUrl = "https://updated.example.test/v1"), otherProvider))
+        val saved = snapshotScheduledTask(previous, changed, scheduledTaskEditSource(previous, previous, changed))
+        assertEquals(previous.modelId, saved.modelId)
+        assertNotEquals(previous.providerFingerprint, saved.providerFingerprint)
+        requireScheduledTaskConfiguration(saved, changed)
+    }
+
+    @Test fun changingAnEditedTasksAssistantUsesTheNewAssistantDefaults() {
+        val previous = snapshot()
+        val edited = previous.copy(assistantId = otherAssistant.id.toString())
+        val source = scheduledTaskEditSource(edited, previous, settings)
+        assertNull(source)
+        val saved = snapshotScheduledTask(edited, settings, source)
+        assertEquals(otherModel.id.toString(), saved.modelId)
+        assertEquals(otherProvider.id.toString(), saved.providerId)
     }
 }

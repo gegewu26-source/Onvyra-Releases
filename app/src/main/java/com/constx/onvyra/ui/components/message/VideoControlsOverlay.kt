@@ -114,17 +114,25 @@ internal fun VideoControlsOverlay(
     episodeOptions: List<VideoEpisodeOption> = emptyList(),
     episodesLoading: Boolean = false,
     episodesError: Boolean = false,
+    onReloadEpisodes: (() -> Unit)? = null,
     onChooseEpisode: ((Int) -> Unit)? = null,
+    nextEpisodeNumber: Int? = null,
+    autoplayNextEpisode: Boolean = false,
+    onAutoplayNextEpisodeChanged: ((Boolean) -> Unit)? = null,
     gestureSeekPositionMs: Long? = null,
     modifier: Modifier = Modifier,
 ) {
     val menuAnchors = remember(controller) { mutableStateMapOf<VideoControlsMenu, Rect>() }
     var overlayOrigin by remember(controller) { mutableStateOf(Offset.Zero) }
-    fun Modifier.anchor(menu: VideoControlsMenu) = onGloballyPositioned { menuAnchors[menu] = it.boundsInWindow() }
+    fun Modifier.anchor(menu: VideoControlsMenu) = onGloballyPositioned { coordinates ->
+        if (coordinates.isAttached) menuAnchors[menu] = coordinates.boundsInWindow()
+    }
     BackHandler(enabled = state.menu != null) { state.closeMenu() }
     if (!state.shown) return
     Box(modifier.fillMaxSize().testTag("video-controls")
-        .onGloballyPositioned { overlayOrigin = it.positionInWindow() }) {
+        .onGloballyPositioned { coordinates ->
+            if (coordinates.isAttached) overlayOrigin = coordinates.positionInWindow()
+        }) {
         Row(
             Modifier.align(Alignment.TopCenter).fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .78f), Color.Transparent)))
@@ -204,11 +212,9 @@ internal fun VideoControlsOverlay(
                     VideoTextAction("选集", "选择剧集", Modifier.weight(1f).testTag("video-episode").anchor(VideoControlsMenu.EPISODE)) {
                         state.open(VideoControlsMenu.EPISODE)
                     }
-                    val current = episodeOptions.firstOrNull { it.selected }?.number
-                    val next = episodeOptions.firstOrNull { current != null && it.number > current }
                     VideoTextAction("下一集", "播放下一集", Modifier.weight(1.25f).testTag("video-next-episode"),
-                        enabled && !switchingSource && next != null) {
-                        next?.let { onChooseEpisode(it.number); state.closeMenu() }
+                        enabled && !switchingSource && nextEpisodeNumber != null) {
+                        nextEpisodeNumber?.let { onChooseEpisode(it); state.closeMenu() }
                     }
                 }
                 VideoIconAction(if (controller.fullscreen) "退出全屏" else "全屏",
@@ -274,15 +280,29 @@ internal fun VideoControlsOverlay(
                     if (sourceOptionsError) VideoMenuRow("重新加载", false, onClick = onRetrySources)
                 }
                 VideoControlsMenu.EPISODE -> {
+                    onAutoplayNextEpisodeChanged?.let { toggle ->
+                        VideoMenuRow(
+                            if (autoplayNextEpisode) "自动连播 · 开" else "自动连播 · 关",
+                            autoplayNextEpisode,
+                            Modifier.testTag("video-autoplay-next"),
+                        ) { toggle(!autoplayNextEpisode) }
+                    }
                     when {
-                        episodeOptions.isNotEmpty() -> episodeOptions.forEach { option ->
-                            VideoMenuRow(option.label, option.selected, Modifier.testTag("video-episode-${option.number}")) {
-                                onChooseEpisode?.invoke(option.number); state.closeMenu()
-                            }
-                        }
                         episodesLoading -> VideoMenuHint("正在读取剧集目录…")
-                        episodesError -> VideoMenuHint("剧集目录暂时不可用，请重新打开播放器重试")
-                        else -> VideoMenuHint("该来源未提供其他剧集")
+                        onReloadEpisodes != null -> VideoMenuRow(
+                            if (episodesError) "重试加载剧集" else "加载更多剧集",
+                            false,
+                            Modifier.testTag("video-episode-reload"),
+                            onClick = onReloadEpisodes,
+                        )
+                        episodesError -> VideoMenuHint("剧集目录暂时不可用")
+                        episodeOptions.isEmpty() -> VideoMenuHint("该来源未提供其他剧集")
+                    }
+                    episodeOptions.forEach { option ->
+                        VideoMenuRow(option.label, option.selected, Modifier.testTag("video-episode-${option.number}")) {
+                            onChooseEpisode?.invoke(option.number)
+                            state.closeMenu()
+                        }
                     }
                 }
                 VideoControlsMenu.SOURCE -> {

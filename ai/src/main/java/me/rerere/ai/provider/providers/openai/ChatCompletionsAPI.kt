@@ -30,6 +30,7 @@ import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.util.generationCapacityError
 import me.rerere.ai.provider.reasoningCapabilities
 import me.rerere.ai.provider.chatReasoningProtocolHost
 import me.rerere.ai.provider.mergeReasoningCustomBody
@@ -110,6 +111,7 @@ class ChatCompletionsAPI(
 
         val bodyStr = client.newCall(request).awaitResult { response ->
             val body = response.body?.string() ?: ""
+            response.generationCapacityError(body)?.let { throw it }
             if (!response.isSuccessful) throw Exception("Failed to get response: ${response.code} $body")
             body
         }
@@ -199,6 +201,7 @@ class ChatCompletionsAPI(
                 println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
 
                 val bodyRaw = response?.body?.stringSafe()
+                response?.generationCapacityError(bodyRaw)?.let { close(it); return }
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)

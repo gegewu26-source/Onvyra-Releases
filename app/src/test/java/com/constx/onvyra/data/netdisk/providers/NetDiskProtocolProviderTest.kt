@@ -75,6 +75,113 @@ class NetDiskProtocolProviderTest {
         assertTrue(service.requests.none { it.url.encodedPath.contains("/save") || it.url.encodedPath.contains("/copy") })
     }
 
+    @Test fun quarkSaveOnlyKeepsItsConfirmedCloudFileForLaterDownload() = runBlocking {
+        val service = FakeService { request, _ -> when {
+            request.url.encodedPath.endsWith("/clouddrive/file") ->
+                cloudData("""{"fid":"personal-directory"}""")
+            request.url.encodedPath.endsWith("/sharepage/save") ->
+                cloudData("""{"task_id":"task-1"}""")
+            request.url.encodedPath.endsWith("/clouddrive/task") ->
+                cloudData("""{"status":2,"save_as":{"save_as_top_fids":["personal-file"]}}""")
+            request.url.encodedPath.endsWith("/file/download") && body(request).containsKey("stoken") ->
+                """{"status":400,"code":400,"message":"请转存后再下载"}""" to emptyMap()
+            request.url.encodedPath.endsWith("/file/download") ->
+                cloudData("""[{"download_url":"https://cdn.example.org/file"}]""")
+            else -> error("Unexpected endpoint")
+        } }
+        val provider = QuarkNetDiskProvider(service.http)
+        val session = cloudShare(NetDiskPlatform.QUARK)
+        val file = cloudFile()
+        val cookie = "__pus=account; __puus=sensitive; unrelated=secret"
+
+        assertFalse(provider.save(session, file, cookie).alreadySaved)
+        assertTrue(provider.save(session, file, cookie).alreadySaved)
+        assertEquals(3, service.requests.size)
+        val saveRequest = service.requests[1]
+        assertEquals("share-code", body(saveRequest).ndText("pwd_id"))
+        assertEquals("shared-parent", body(saveRequest).ndText("pdir_fid"))
+        assertEquals("personal-directory", body(saveRequest).ndText("to_pdir_fid"))
+        assertEquals("task-1", service.requests[2].url.queryParameter("task_id"))
+
+        val link = provider.resolve(session, file, cookie)
+        assertEquals("https://cdn.example.org/file", link.url)
+        assertNull(link.headers["Cookie"])
+        assertEquals("personal-file", body(service.requests.last())["fids"]!!.jsonArray.single().jsonPrimitive.content)
+        assertEquals(1, service.requests.count { it.url.encodedPath.endsWith("/save") })
+    }
+
+    @Test fun ucDownloadsAfterAConditionalTransferAndUsesTheConfirmedPersonalFileId() = runBlocking {
+        val service = FakeService { request, _ -> when {
+            request.url.encodedPath.endsWith("/clouddrive/file") -> cloudData("""{"fid":"personal-directory"}""")
+            request.url.encodedPath.endsWith("/sharepage/save") -> cloudData("""{"task_id":"task-1"}""")
+            request.url.encodedPath.endsWith("/clouddrive/task") ->
+                cloudData("""{"task_status":2,"save_as":{"save_as_top_fids":["personal-file"]}}""")
+            request.url.encodedPath.endsWith("/file/download") && body(request).containsKey("stoken") ->
+                """{"status":400,"code":400,"message":"转存后才能下载"}""" to emptyMap()
+            request.url.encodedPath.endsWith("/file/download") ->
+                cloudData("""[{"download_url":"https://file.uc.cn/file"}]""")
+            else -> error("Unexpected endpoint")
+        } }
+        val provider = UcNetDiskProvider(service.http)
+        val session = cloudShare(NetDiskPlatform.UC)
+        val file = cloudFile()
+        val cookie = "__pus=account; __puus=sensitive; unrelated=secret"
+
+        val refused = runCatching { provider.resolve(session, file, cookie) }.exceptionOrNull() as NetDiskException
+        assertEquals("transfer_required", refused.reason)
+        assertEquals(1, service.requests.size)
+        val download = provider.resolve(session.copy(extra = buildJsonObject { put("allow_transfer", true) }), file, cookie)
+        assertEquals("https://file.uc.cn/file", download.url)
+        assertEquals("__pus=account; __puus=sensitive", download.headers["Cookie"])
+        assertEquals("ft", service.requests.last().url.queryParameter("entry"))
+        assertEquals("personal-file", body(service.requests.last())["fids"]!!.jsonArray.single().jsonPrimitive.content)
+        assertEquals(1, service.requests.count { it.url.encodedPath.endsWith("/save") })
+    }
+
+    @Test fun quarkAccountAndFileLimitsDoNotAuthoriseTransfer() = runBlocking {
+        for ((code, expected) in listOf(31001 to "auth_required", 23018 to "file_limit")) {
+            val service = FakeService { request, _ ->
+                assertTrue(request.url.encodedPath.endsWith("/file/download"))
+                """{"status":400,"code":$code,"message":"请转存后再下载"}""" to emptyMap()
+            }
+            val provider = QuarkNetDiskProvider(service.http)
+            val session = cloudShare(NetDiskPlatform.QUARK).copy(extra = buildJsonObject { put("allow_transfer", true) })
+            val error = runCatching { provider.resolve(session, cloudFile(), "__pus=account") }.exceptionOrNull() as NetDiskException
+            assertEquals(expected, error.reason)
+            assertEquals(1, service.requests.size)
+        }
+    }
+
+    @Test fun quarkLooksForTheOriginalCloudCopyAfterAnUnclearSaveResponse() = runBlocking {
+        val service = FakeService { request, _ -> when {
+            request.url.encodedPath.endsWith("/clouddrive/file") -> cloudData("""{"fid":"personal-directory"}""")
+            request.url.encodedPath.endsWith("/sharepage/save") ->
+                """{"status":503,"code":503,"message":"Service unavailable"}""" to emptyMap()
+            request.url.encodedPath.endsWith("/file/sort") ->
+                cloudData("""{"list":[{"fid":"personal-file","file_name":"cloud.txt","size":4,"dir":false}]}""")
+            else -> error("Unexpected endpoint")
+        } }
+        val provider = QuarkNetDiskProvider(service.http)
+        val session = cloudShare(NetDiskPlatform.QUARK)
+        val file = cloudFile()
+        val cookie = "__pus=account"
+        assertTrue(runCatching { provider.save(session, file, cookie) }.isFailure)
+        assertFalse(provider.save(session, file, cookie).alreadySaved)
+        assertTrue(provider.save(session, file, cookie).alreadySaved)
+        assertEquals("personal-directory", service.requests.last().url.queryParameter("pdir_fid"))
+        assertEquals(1, service.requests.count { it.url.encodedPath.endsWith("/save") })
+    }
+
+    private fun cloudData(data: String) = """{"status":200,"code":0,"data":$data}""" to emptyMap<String, String>()
+
+    private fun cloudShare(platform: NetDiskPlatform) =
+        NetDiskSession(NetDiskShare(platform, platform.loginUrl + "s/share-code", "share-code"), token = "share-token")
+
+    private fun cloudFile() = NetDiskFile("share-file", "cloud.txt", size = 4, extra = buildJsonObject {
+        put("fid_token", "file-token")
+        put("parent_fid", "shared-parent")
+    })
+
     @Test fun pan123UsesCurrentAnonymousListingAndPreservesZeroSizedFileInSignedDownload() = runBlocking {
         val direct = "https://cdn.example.org/file?auto_redirect=0&value=1"
         val encoded = Base64.getEncoder().encodeToString(direct.toByteArray())

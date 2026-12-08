@@ -1,5 +1,6 @@
 package com.constx.onvyra.data.ai
 
+import com.constx.onvyra.data.ai.tools.DELEGATE_SUBTASKS_TOOL
 import com.constx.onvyra.data.model.AndroidControlPermissionMode
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -10,6 +11,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 
 private val READ_ONLY_TASK_TOOLS = setOf(
+    DELEGATE_SUBTASKS_TOOL,
     "get_ui_tree", "screenshot", "read_captcha", "wait_for", "stop_task", "find_saved_media_in_picker", "list_chat_media",
     "workspace_read_file", "read_context_history", "search_web", "scrape_web", "web_fetch",
     "video_resolve", "video_search", "video_find_sources", "media_generation_status",

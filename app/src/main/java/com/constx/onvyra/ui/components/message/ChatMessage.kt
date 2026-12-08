@@ -72,11 +72,20 @@ import me.rerere.hugeicons.stroke.Video01
 import com.constx.onvyra.R
 import com.constx.onvyra.Screen
 import com.constx.onvyra.data.model.Assistant
+import com.constx.onvyra.data.ai.agentWorkerName
+import com.constx.onvyra.data.ai.agentWorkflowHistory
+import com.constx.onvyra.data.ai.tools.AgentDelegationProgress
+import com.constx.onvyra.data.ai.tools.AgentDelegationStatus
+import com.constx.onvyra.ui.components.ai.ChatAgentProgressButton
+import com.constx.onvyra.data.ai.isLocalVideoReply
+import com.constx.onvyra.data.ai.localVideoPreview
 import com.constx.onvyra.data.media.parseVideoPreviewPayload
 import com.constx.onvyra.data.model.AssistantAffectScope
 import com.constx.onvyra.data.model.MessageNode
+import com.constx.onvyra.data.model.isAwaitingTaskAnswer
 import com.constx.onvyra.data.model.replaceRegexes
 import com.constx.onvyra.ui.components.richtext.ZoomableAsyncImage
+import com.constx.onvyra.ui.components.richtext.MarkdownBlock
 import com.constx.onvyra.ui.components.richtext.buildMarkdownPreviewHtml
 import com.constx.onvyra.ui.components.ui.ChainOfThought
 import com.constx.onvyra.ui.components.ui.Favicon
@@ -178,6 +187,26 @@ fun ChatMessage(
                 onToolAnswer = onToolAnswer,
                 onUserMessageClick = if (message.role == MessageRole.USER && !readOnly) onEdit else null,
             )
+            if (message.role == MessageRole.ASSISTANT && !loading) {
+                val workerTools = remember(message.parts) { message.getTools().filter { it.agentWorkerName() != null } }
+                val history = remember(message.parts) { message.agentWorkflowHistory() }
+                val workers = history?.rows ?: remember(workerTools) {
+                    workerTools.groupBy { checkNotNull(it.agentWorkerName()) }.map { (name, calls) ->
+                        val status = if (calls.any { !it.isExecuted }) AgentDelegationStatus.CANCELLED
+                            else AgentDelegationStatus.COMPLETED
+                        AgentDelegationProgress(name, status)
+                    }
+                }
+                if (workers.isNotEmpty()) {
+                    ChatAgentProgressButton(
+                        agents = workers,
+                        runStatus = history?.status,
+                        runKey = history?.requestId ?: message.id,
+                        tools = workerTools,
+                        historical = true,
+                    )
+                }
+            }
 
             if (!message.translation.isNullOrBlank() || message.isTranslating || !message.translationError.isNullOrBlank()) {
                 CollapsibleTranslationText(
@@ -225,8 +254,10 @@ fun ChatMessage(
             assistant = assistant,
         )
 
-        ProvideTextStyle(textStyle) {
-            ChatMessageNerdLine(message = message, loading = loading)
+        if (!message.isLocalVideoReply()) {
+            ProvideTextStyle(textStyle) {
+                ChatMessageNerdLine(message = message, loading = loading)
+            }
         }
 
     }
@@ -324,12 +355,7 @@ private fun MessagePartsBlock(
     }
 
     // Render parts in original order (group thinking/tool as chain-of-thought)
-    val groupedParts = remember(parts) { parts.groupMessageParts() }
-    val resolvedVideoUrls = remember(parts) {
-        parts.filterIsInstance<UIMessagePart.Tool>().filter { it.toolName in setOf("video_resolve", "video_search") && it.isExecuted }
-            .flatMap { it.output.filterIsInstance<UIMessagePart.Text>() }
-            .mapNotNull { parseVideoPreviewPayload(it.text)?.originalUrl }.toSet()
-    }
+    val groupedParts = remember(parts) { parts.mainChatMessageBlocks() }
     groupedParts.fastForEach { block ->
         when (block) {
             is MessagePartBlock.ThinkingBlock -> {
@@ -339,6 +365,9 @@ private fun MessagePartsBlock(
                         modifier = Modifier.animateContentSize(),
                         steps = block.steps,
                         collapsedAdaptiveWidth = isReasoningOnlyBlock,
+                        keepVisible = { step ->
+                            step is ThinkingStep.ToolStep && (step.tool.isPending || step.tool.isAwaitingTaskAnswer)
+                        },
                         cardColors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
                         ),
@@ -380,7 +409,8 @@ private fun MessagePartsBlock(
                                 GeneratedMediaPreview(output.text)
                             }
                         }
-                        if (step.tool.toolName in setOf("video_resolve", "video_search") && step.tool.isExecuted) {
+                        if (role == MessageRole.ASSISTANT &&
+                            step.tool.toolName in setOf("video_resolve", "video_search") && step.tool.isExecuted) {
                             step.tool.output.filterIsInstance<UIMessagePart.Text>().forEach { output ->
                                 val preview = remember(output.text) { parseVideoPreviewPayload(output.text) }
                                 if (preview != null) key(preview.playbackId) { ResolvedVideoPreview(preview) }
@@ -427,8 +457,7 @@ private fun MessagePartsBlock(
                                         .padding(start = 48.dp)
                                         .animateContentSize(),
                                 ) {
-                                    ChatMessageText(
-                                        excludedVideoUrls = resolvedVideoUrls,
+                                    MarkdownBlock(
                                         content = part.text.replaceRegexes(
                                             assistant = assistant,
                                             scope = AssistantAffectScope.USER,
@@ -444,28 +473,24 @@ private fun MessagePartsBlock(
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
                                         modifier = Modifier.animateContentSize(),
                                     ) {
-                                        ChatMessageText(
-                                            excludedVideoUrls = resolvedVideoUrls,
+                                        MarkdownBlock(
                                             content = part.text.replaceRegexes(
                                                 assistant = assistant,
                                                 scope = AssistantAffectScope.ASSISTANT,
                                                 visual = true,
                                             ),
                                             autoPreviewHtml = role == MessageRole.ASSISTANT,
-                                            previewVideos = !loading,
                                             onClickCitation = handleClickCitation,
                                         )
                                     }
                                 } else {
-                                    ChatMessageText(
-                                        excludedVideoUrls = resolvedVideoUrls,
+                                    MarkdownBlock(
                                         content = part.text.replaceRegexes(
                                             assistant = assistant,
                                             scope = AssistantAffectScope.ASSISTANT,
                                             visual = true,
                                         ),
                                         autoPreviewHtml = role == MessageRole.ASSISTANT,
-                                        previewVideos = !loading,
                                         onClickCitation = handleClickCitation,
                                         modifier = Modifier
                                             .animateContentSize()
@@ -479,6 +504,10 @@ private fun MessagePartsBlock(
                         // 对 selectable 列表的排序产生并发修改，导致 ConcurrentModificationException。
                         // 生成结束后内容稳定，再启用文本选择。
                         PreservedMessageTextContent(loading = loading, content = textContent)
+                        if (role == MessageRole.ASSISTANT) {
+                            val preview = remember(part.metadata) { part.localVideoPreview()?.let(::parseVideoPreviewPayload) }
+                            if (preview != null) key(preview.playbackId) { ResolvedVideoPreview(preview) }
+                        }
                     }
 
                     is UIMessagePart.Video -> {

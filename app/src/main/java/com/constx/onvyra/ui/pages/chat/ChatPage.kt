@@ -72,11 +72,13 @@ import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
 import me.rerere.hugeicons.stroke.MessageAdd01
 import com.constx.onvyra.R
+import com.constx.onvyra.data.ai.agentWorkerName
 import com.constx.onvyra.data.datastore.Settings
 import com.constx.onvyra.data.datastore.findProvider
 import com.constx.onvyra.data.datastore.getSelectedASRProvider
 import com.constx.onvyra.data.files.FilesManager
 import com.constx.onvyra.data.model.Assistant
+import com.constx.onvyra.data.model.ChatCommand
 import com.constx.onvyra.data.model.Conversation
 import com.constx.onvyra.data.model.pendingAskUserTool
 import com.constx.onvyra.data.model.TemporaryChatMode
@@ -85,10 +87,13 @@ import com.constx.onvyra.utils.requestConversationShortcut
 import com.constx.onvyra.data.repository.WorkspaceRepository
 import com.constx.onvyra.service.ChatError
 import com.constx.onvyra.ui.components.ai.ChatAttachmentPickerActions
+import com.constx.onvyra.ui.components.ai.ChatCommandPanels
 import com.constx.onvyra.ui.components.ai.ChatInput
 import com.constx.onvyra.ui.components.ai.FilesPicker
 import com.constx.onvyra.ui.components.ai.SearchMode
 import com.constx.onvyra.ui.components.ai.completion.WorkspaceCompletionProvider
+import com.constx.onvyra.ui.components.ai.consumeChatSlashToken
+import com.constx.onvyra.ui.components.ai.submittedChatSlashCommand
 import com.constx.onvyra.ui.components.ai.rememberChatAttachmentPickerActions
 import com.constx.onvyra.ui.context.LocalNavController
 import com.constx.onvyra.ui.context.LocalToaster
@@ -325,6 +330,7 @@ private fun ChatPageContent(
     val temporaryMode by vm.temporaryChatMode.collectAsStateWithLifecycle()
     val contextCapacity by vm.contextCapacity.collectAsStateWithLifecycle()
     val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
+    val modeState by vm.modeState.collectAsStateWithLifecycle()
     val steeringPresentation = remember(conversation.messageNodes, messageQueue) {
         presentSteeringMessages(conversation, messageQueue)
     }
@@ -333,6 +339,8 @@ private fun ChatPageContent(
     val pendingQuestionTool = remember(conversation.messageNodes) { conversation.pendingAskUserTool() }
     val pendingQuestionState = rememberPendingQuestionState(conversation.id.toString(), pendingQuestionTool)
     val answeringQuestion = pendingQuestionState?.capturesComposer == true && !inputState.isEditing()
+    val slashCommandsEnabled = !answeringQuestion && !inputState.isEditing()
+    val agentUnavailableMessage = stringResource(R.string.chat_command_agent_unavailable)
 
     fun moveToQuestion(index: Int) {
         val questionState = pendingQuestionState ?: return
@@ -473,6 +481,7 @@ private fun ChatPageContent(
                     if (answeringQuestion && pendingQuestionState != null) {
                         PendingQuestionCard(
                             state = pendingQuestionState,
+                            workerName = pendingQuestionTool?.agentWorkerName(),
                             draftText = inputState.textContent.text.toString(),
                             onSelectOption = { option ->
                                 pendingQuestionState.selectOption(option)
@@ -486,6 +495,17 @@ private fun ChatPageContent(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
+                    ChatCommandPanels(
+                        state = modeState,
+                        canApprovePlan = loadingJob == null && !answeringQuestion,
+                        onClearCommand = vm::clearCommand,
+                        onPauseGoal = vm::pauseGoal,
+                        onResumeGoal = vm::resumeGoal,
+                        onEndGoal = vm::endGoal,
+                        onApprovePlan = vm::approvePlan,
+                        onDismissPlan = vm::dismissPlan,
+                        onAgentToolApproval = vm::handleToolApproval,
+                    )
                     ChatInput(
                         contextCapacity = contextCapacity,
                         onStartVoiceMode = onStartVoiceMode,
@@ -503,6 +523,9 @@ private fun ChatPageContent(
                         chatModel = currentChatModel,
                         hazeState = hazeState,
                         completionProviders = completionProviders,
+                        slashCommandsEnabled = slashCommandsEnabled,
+                        agentAvailable = modeState.agentAvailable,
+                        onSlashCommandSelected = vm::selectCommand,
                         onCancelClick = {
                             vm.stopGeneration()
                         },
@@ -517,17 +540,31 @@ private fun ChatPageContent(
                                 submitQuestionAnswer()
                                 return@ChatInput
                             }
-                            if (currentChatModel == null) {
+                            if (!inputState.isEditing()) {
+                                val slashCommand = submittedChatSlashCommand(inputState.textContent.text)
+                                if (slashCommand != null) {
+                                    if (slashCommand.command == ChatCommand.AGENT && !modeState.agentAvailable) {
+                                        toaster.show(agentUnavailableMessage, type = ToastType.Warning)
+                                        return@ChatInput
+                                    }
+                                    vm.selectCommand(slashCommand.command)
+                                    inputState.consumeChatSlashToken(slashCommand.tokenEnd)
+                                    if (inputState.isEmpty()) return@ChatInput
+                                }
+                            }
+                            val contents = inputState.getContents()
+                            if (currentChatModel == null && !vm.canSendLocalVideoWithoutModel(contents)) {
                                 toaster.show("请先选择模型", type = ToastType.Error)
                                 return@ChatInput
                             }
                             if (inputState.isEditing()) {
                                 vm.handleMessageEdit(
-                                    parts = inputState.getContents(),
+                                    parts = contents,
                                     messageId = inputState.editingMessage!!,
+                                    rerunSubagentTurn = true,
                                 )
                             } else {
-                                vm.handleMessageSend(inputState.getContents())
+                                vm.handleMessageSend(contents)
                                 scope.launch {
                                     delay(100.milliseconds)
                                     chatListState.requestScrollToItem(conversation.currentMessages.size + 5)

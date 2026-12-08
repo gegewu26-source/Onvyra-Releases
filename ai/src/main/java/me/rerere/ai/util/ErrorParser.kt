@@ -6,6 +6,11 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Response
+import java.time.Duration
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 enum class HttpErrorCategory {
     OTHER,
@@ -16,7 +21,37 @@ class HttpException(
     message: String,
     val category: HttpErrorCategory = HttpErrorCategory.OTHER,
     cause: Throwable? = null,
+    val statusCode: Int? = null,
+    val retryAfterMillis: Long? = null,
 ) : RuntimeException(message, cause)
+
+internal fun Response.generationCapacityError(body: String?): HttpException? {
+    if (code !in setOf(402, 429, 503, 529)) return null
+    val parsed = body?.takeIf { it.length in 1..65_536 }?.let { error ->
+        runCatching { Json.parseToJsonElement(error).parseErrorDetail() }.getOrNull()
+    }
+    val quota = code == 402 || parsed?.category == HttpErrorCategory.QUOTA_EXHAUSTED
+    val message = when {
+        quota -> "服务商账户额度不足，请检查账户用量或等待额度恢复。"
+        code == 429 -> "模型服务商请求频率受限（HTTP 429）。"
+        else -> "模型服务商暂时不可用（HTTP $code）。"
+    }
+    return HttpException(
+        message = message,
+        category = if (quota) HttpErrorCategory.QUOTA_EXHAUSTED else HttpErrorCategory.OTHER,
+        statusCode = code,
+        retryAfterMillis = header("Retry-After")?.retryDelayMillis(),
+    )
+}
+
+private fun String.retryDelayMillis(): Long? {
+    val header = trim()
+    header.toLongOrNull()?.let { return it.coerceIn(0L, Long.MAX_VALUE / 1_000L) * 1_000L }
+    return runCatching {
+        val retryAt = ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()
+        Duration.between(Instant.now(), retryAt).toMillis().coerceAtLeast(0L)
+    }.getOrNull()
+}
 
 private val errorFields = listOf("error", "detail", "message", "description", "data", "msg")
 private val creditExhaustionCodes = setOf(

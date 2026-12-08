@@ -19,6 +19,12 @@ class VideoPreviewPayloadTest {
         assertEquals("Film", payload.title)
     }
 
+    @Test fun savedEmbeddedCardRetainsItsOriginalLinkForDirectResolution() {
+        val original = "https://www.douyin.com/video/7674550636700011810"
+        val saved = valid.replace("https://example.org/film", original).dropLast(1) + ",\"playback_kind\":\"embedded\"}"
+        assertEquals(original, parseVideoPreviewPayload(saved)?.originalUrl)
+    }
+
     @Test fun incompleteFailedOrUnrelatedResultsHaveNoPlayer() {
         listOf("{}", "not JSON", valid.replace("ready", "error"), valid.replace("true", "false"),
             valid.replace("video_preview", "web_fetch"), valid.replace("\"playback_id\"", "\"ignored\""))

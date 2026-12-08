@@ -1,116 +1,115 @@
 # Onvyra
 
-<p align="center">
-  <img src="docs/icon.png" width="120" alt="Onvyra">
-</p>
+<p align="center"><img src="app/src/main/res/drawable-nodpi/mascot_art.webp" width="120" alt="Onvyra"></p>
 
-<p align="center">
-  <b>Android AI 客户端 · 多模型对话 · 本地工作区 · 手机操控 · 阅读与媒体</b><br>
-  <sub>An Android AI client for multi-model chat, a local workspace, device control, reading and media.</sub>
-</p>
+**Read from Biquge sources, resolve cloud-drive shares, watch movies and TV, analyze Android apps, and delegate AI tasks in one native Android app.**
 
-<p align="center">
-  <a href="https://github.com/gegewu26-source/Onvyra-Releases/releases/latest">下载最新版 · Latest release</a>
-  ·
-  <a href="CHANGELOG.md">更新日志 · Changelog</a>
-  ·
-  <a href="LICENSE">AGPL-3.0</a>
-</p>
+[Downloads and source](https://github.com/gegewu26-source/Onvyra-Releases/releases) · [Changelog](CHANGELOG.md) · [AGPL-3.0](LICENSE) · [简体中文](README_ZH_CN.md)
 
-<p align="center">
-  <a href="README.md">English</a> ·
-  <a href="README_ZH_CN.md">简体中文</a> ·
-  <a href="README_ZH_TW.md">繁體中文</a> ·
-  <a href="README_JA.md">日本語</a>
-</p>
+`2.7.5-reader.75` is the first public source release for this repository. Onvyra requires no Onvyra account and stores chat history on the device by default. AI features use the model services or gateways you configure.
 
----
+## Novels, comics and audiobooks
 
-## What it is
+- **Biquge and other sources.** Search by title or author across New Biquge, Piquge, Biquge BZ, and other sources. Check chapter availability and switch sources for the same title. Pause or resume a search. The app ships 489 source rules for 442 text, 41 comic, and 6 audio sources. Listings and availability depend on the source.
+- **Bookshelf and discovery.** Browse novels, comics, and audiobooks separately. Discover novels by category, recommendations, or the male and female audience channels. Switch between list and grid views, sort by recent activity, title, or chapter, and resume where you left off.
+- **Novel reader.** Use horizontal pagination, continuous vertical reading, or auto-scroll. Adjust text size, line spacing, brightness, and background. Save position bookmarks and jump to matches from full-text search. Cache a text novel's chapter list and contents for offline reading.
+- **Comic and audiobook players.** Comics support horizontal paging, vertical scrolling, and adjustable image spacing. Audiobooks support chapter selection, seeking, skip controls, playback speed, and retry.
 
-Onvyra is a native Android app for talking to the AI models you already use. Everything runs on the phone: conversations, files, the reader, the built-in web server. There is no Onvyra account, and no Onvyra backend holding your chats.
+## Cloud-drive links, saving and downloads
 
-You bring a model service — your own API key, a self-hosted gateway, or a compatible proxy — and the app gives it a usable client: long conversations with context compression, file and document handling, a sandboxed workspace for the model to work in, a browser interface, and reading/media features on top.
+- **Share support for 11 providers.** Lanzou, Lanzou Premium, 123 Cloud Drive, Aliyun Drive, Quark, UC, Baidu Netdisk, Xunlei, 115, China Mobile Cloud Drive, and Guangya.
+- **Resolve shares and browse folders.** Extract links and access codes from share text, browse nested files and folders, and copy a direct link when available. Sign-in and personal-drive browsing depend on provider support and permissions.
+- **Save to a drive or download.** Save selected files or folders to supported accounts, or start a download directly. When a provider requires saving first, the download continues once the saved file is ready. Submit and track transfers from chat.
+- **Transfer manager.** Choose a destination, view progress, size, speed and connection count, then pause, resume, cancel, retry, or open completed files. Transfers support parallel ranges, resuming interrupted downloads, and backoff when a server rate-limits requests.
 
-## Highlights
+## Movies, TV and shared videos
 
-| | |
-|---|---|
-| **Multi-model chat** | Add any number of providers, pick a model per conversation, switch assistants freely. Long threads compress context and keep history browsable. |
-| **Tools and search** | Built-in web search and page reading, PDF extraction with paging, MCP servers, task-scoped skills, and a file workspace the model can read and write. |
-| **On-device control** | Optional Android device control through wireless debugging or root, with per-tool approval. Off by default; nothing runs until you turn it on. |
-| **Browser access** | A built-in web server serves a React interface, so the same app is usable from a desktop browser on your network. |
-| **Reading and media** | Novel reader with importable book sources, video search and in-chat playback, image and video generation when the selected model supports it. |
-| **Netdisk** | Optional cloud-drive integration and share-link resolution for services you configure. |
+- **Find titles and switch sources.** Search for movies, TV shows, variety shows, or animation by title, year, type, or episode. Open available streams and select episodes, sources, or quality levels from the player.
+- **Resolve shared links.** Onvyra can look for original streams from Douyin, Bilibili, and Xiaohongshu shares. When a playable stream is available, the native player appears in the assistant response and the sent message keeps its text and URL. Supported share formats can be resolved locally without using model tokens.
+- **Douyin collections and short dramas.** When a source exposes the episode list, choose an episode, skip backward or forward, or enable autoplay. The app can prepare the next episode while the current one plays and retry an unavailable episode list.
+- **Native inline and full-screen playback.** The player adapts to portrait or landscape video and supports speed, seeking, track selection, zoom, and pan. Full-screen gestures adjust position, brightness, and volume. Scrolling out of view pauses playback and briefly retains the buffer. Switching conversations releases the player.
 
-## Download
+Original streams, watermark-free variants, quality levels, and episode lists depend on available public resources, access permissions, and network conditions. The public build leaves addresses blank for four optional video-site adapters. [Playback](docs/inline-video-preview.md) · [Media sources](docs/movie-source-discovery.md) · [Site configuration](docs/local-configuration.md)
 
-Get the APK from [Releases](https://github.com/gegewu26-source/Onvyra-Releases/releases/latest).
+## Android reverse engineering, web reading and workspaces
 
-| File | Target |
+- **APK analysis and verification.** Built-in Skills provide workflows for app integrity checks, APK and manifest inspection, static analysis of DEX and native libraries, dependency tracing, behavior observation in authorized environments, evidence collection, and reporting. Decompilers and other analysis tools can be connected or set up as needed.
+- **Read web pages and public API documentation.** Use built-in web search without a search API key, filter by site, inspect citations, extract page text, and read online PDFs by page. Onvyra can try JavaScript rendering for some pages. Configurable search services include Tavily, Exa, SearXNG, Brave, Metaso, Bocha, Zhipu, and Doubao.
+- **Manage Skills.** Choose from 48 bundled skill entries for Android development, builds, debugging, app analysis, and other tasks. Create skills or import them from local files or GitHub, select them per assistant or conversation, and load their instructions on demand.
+- **Files and terminal.** Create multiple workspaces for browsing, importing, editing, previewing, sharing, and exporting files. Grant a model access to read, write, precisely edit, or run shell commands in the selected workspace. A configurable PRoot Linux environment and multi-tab terminal are available on the phone.
+- **MCP and local tools.** Use Streamable HTTP, SSE, OAuth, JSON import, and per-tool controls for availability, arguments, and confirmation. Local tools include JavaScript evaluation, time, clipboard, questions, charts, text-to-speech, and authorized access to screen time and the calendar.
+
+[Extensions and Skills](docs/builtin-skills.md) · [Web search](docs/builtin-web-search.md) · [Page extraction](docs/builtin-web-fetch.md)
+
+## AI subagents, goals, plans and schedules
+
+- **Delegate work.** The main assistant can delegate tasks on its own or on request through chat or the slash menu. It presents the work assignments, runs up to two subagents in parallel, queues additional jobs, and passes results to the parent agent for review and synthesis.
+- **Independent models and progress.** Configure a different model for each worker slot or let it follow the main assistant. Tap a character for assignments, progress, tool summaries, and results. The overview shows up to five characters with an option to see more. Characters animate when idle, working, or interacting in pairs.
+- **Goals, plans and slash shortcuts.** Goal mode can keep working toward verifiable completion and pause if blocked. Plan mode proposes a plan and waits for confirmation before execution. Enter `/` for the menu or use `/1`, `/2`, or `/3` for goals, subagents, or plans. Add follow-up instructions while a task is running.
+- **Scheduled tasks.** Create one-off, daily, and weekly tasks by explaining what you want or using a form. Choose the assistant and prompt, edit or toggle tasks, and review status and result chats. Execution timing depends on Android background scheduling and network availability.
+
+## Android device control and browser access
+
+- **Optional Android control.** Onvyra can detect controls, tap, swipe, type, wait, and take screenshots on an authorized virtual display. Move, resize, or expand the live preview and take over for sign-in and required confirmations. Choose confirmation before changes, autonomous mode, or full access. The virtual display requires Android 14 or later, a supported debugging or root environment, and relevant system permissions.
+- **Desktop browser.** Start the phone's built-in web server with a configurable port, access scope, and password. Manage chats and folders, send or edit messages, follow streaming replies, handle tool approvals, and preview HTML, SVG, XML, Markdown, and Mermaid in a side panel. Locked and temporary conversations are excluded from browser access.
+
+[Android control](docs/android-control.md) · [Web frontend](web-ui/)
+
+## AI images, video, GIFs, voice and translation
+
+- **Dedicated media creation.** Generate images from text, use image references, or edit images. Supported models can generate video or GIFs and may accept reference videos, starting and ending frames, continuations, or audio. Adjust supported options such as aspect ratio, quality, duration, and format. Keep drafts, reuse assets, manage versions, retry, save, or share outputs.
+- **Media providers.** Configure OpenAI, Alibaba Cloud, Volcengine, MiniMax, or OpenRouter for media generation. Capabilities vary by model.
+- **Dictation and voice conversations.** Use microphone dictation or continuous voice chat. Continuous chat requires a configured speech recognition service with voice activity detection. Android system speech and configurable online voices support previews, playback speed, voice selection, and reading replies aloud automatically.
+- **Translation and documents.** Translate messages inline or use the dedicated translator with language selection and history. Attach images, drawings, audio, video, or documents. Extract text from PDF, DOCX, PPTX, and EPUB, and use direct image input or configure an OCR model.
+- **Rich messages and interactive previews.** Render Markdown, syntax-highlighted code, LaTeX, and Mermaid, preview SVG, and open a runnable HTML preview directly in assistant replies with source available. [Inline HTML preview](docs/inline-html-preview.md)
+
+## Models, assistants and chat management
+
+- **Model setup.** Connect OpenAI-compatible, Gemini, and Claude services with configurable endpoints, keys, and headers. Fetch model lists or add models manually. Select models and reasoning levels per conversation. Set dedicated models for translation, OCR, context compression, media generation, and the two subagent slots.
+- **Custom assistants.** Configure avatars, system prompts, generation parameters, permissions, tools, and regular expressions. Import compatible SillyTavern character cards and manage quick messages, modes, and lorebooks. Bundled modes include Learning Mode and the editable Lin Xia (female) and Lin An (male) character prompts.
+- **Chats and history.** Stream or stop replies, queue follow-ups, edit and regenerate, switch branches, bookmark, search, pin, archive, organize with folders, lock chats, or use either temporary chat mode. Export chats to Markdown or PNG. Context compression keeps long chats usable and original messages browsable. Long-term memory, recall of recent chats, and automatic titles are optional.
+- **Backup and data import.** Back up and restore using local ZIP, WebDAV, or S3-compatible storage. Import supported Chatbox chats and settings or Cherry Studio provider settings. Manage files and review backup reminders, conversation statistics, token usage, and optional request logs.
+- **Appearance and notifications.** Configure light and dark modes, dynamic colors, custom themes and fonts, eight interface languages, completion notifications, live generation status, home-screen shortcuts, and an optional floating shortcut. Network options include HTTP and SOCKS5 proxies and request retries.
+
+## Download and installation
+
+Choose a package from [GitHub Releases](https://github.com/gegewu26-source/Onvyra-Releases/releases). Onvyra requires **Android 8.0 (API 26) or later**.
+
+| File type | Use |
 | --- | --- |
-| `Onvyra-<version>-arm64-v8a.apk` | Most Android phones and tablets (64-bit ARM) |
-| `Onvyra-<version>-x86_64.apk` | x86_64 devices and emulators |
-| `Onvyra-<version>-universal.apk` | Single package containing both ABIs |
-| `Onvyra-<version>-source.zip` | Corresponding source for this build |
+| `arm64-v8a.apk` | Most 64-bit ARM Android phones and tablets |
+| `x86_64.apk` | x86_64 devices or emulators |
+| `universal.apk` | Both architectures, when provided for the release |
+| `source.zip` | Complete corresponding source for that APK release |
 
-Requirements: **Android 8.0 (API 26)** or later. Install the APK for your device architecture; the universal package works everywhere but is larger.
-
-Upgrades install over the previous version when the signing certificate matches. Source and build notes for each release are attached to the same release page.
+An in-place upgrade requires matching package names and signing certificates and a version accepted by Android. The app can verify a signed update manifest and open the download for the current device architecture.
 
 ## Build from source
 
-Prerequisites: JDK 24, Android SDK Platform 37.2, NDK 29.0.14206865, CMake 3.22.1, Node.js 24 and pnpm 12.
+Use JDK 24, Android SDK Platform 37.2, NDK 29.0.14206865, CMake 3.22.1, Node.js 24, and pnpm 12. Set the SDK through `ANDROID_HOME` or a local `local.properties`. If Material Color Utilities is absent from a Git checkout, run `git submodule update --init --recursive` first.
 
-Point the SDK via `ANDROID_HOME` or a local `local.properties`, then from the repository root:
+Install the web frontend dependencies, then run the build command for your operating system.
 
-```bash
+```sh
 pnpm --dir web-ui install --frozen-lockfile
-./gradlew :app:assembleDebug          # Linux / macOS
-.\gradlew.bat :app:assembleDebug      # Windows
+./gradlew :app:assembleDebug
 ```
 
-Debug APKs land in `app/build/outputs/apk/debug/`. A debug build uses the local debug key and needs no private Firebase configuration. For a signed release, see [local build configuration](docs/local-configuration.md).
+On Windows, build with `.\gradlew.bat :app:assembleDebug`. The debug APKs are in `app/build/outputs/apk/debug/`. See [local build configuration](docs/local-configuration.md) for release signing, optional sites, and update manifests.
 
-## Project layout
+| Directory | Contents |
+| --- | --- |
+| `app/`, `ui/` | Android application, UI, and main application logic |
+| `ai/`, `search/`, `speech/`, `mediagen/` | Models, search, speech, and media generation |
+| `document/`, `highlight/`, `material3/` | Document extraction, syntax highlighting, and color tools |
+| `workspace/`, `android-control/`, `netdisk-download-engine/` | Workspaces, device control, and cloud-drive transfers |
+| `web/`, `web-ui/` | Embedded Ktor server and React interface |
+| `common/`, `oauth/` | Shared components and OAuth |
 
-```
-app/                     main application: UI, view models, core logic
-ai/                      provider abstraction (OpenAI-compatible, Google, Anthropic, …)
-common/                  shared utilities
-document/                PDF, DOCX, PPTX, EPUB parsing
-highlight/               syntax highlighting
-material3/               Material color utilities
-mediagen/                image and video generation
-netdisk-download-engine/ cloud-drive download engine
-oauth/                   OAuth helpers
-search/                  search providers
-speech/                  TTS and ASR
-ui/                      reusable Compose components
-web/                     embedded Ktor server + static frontend
-web-ui/                  React frontend source
-workspace/               sandboxed file and shell workspace
-android-control/         device control kernel
-```
+## License
 
-## Public and personal builds
+Onvyra is distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. The APKs and corresponding source for each version are provided together on GitHub Releases. If a modified version supports remote network interaction, Section 13 explains how to offer the corresponding source to those users. [Full license](LICENSE)
 
-The public build ships without preconfigured addresses for the four optional video-site adapters. A personal build can load site addresses from a local JSON file via `ONVYRA_PRIVATE_VIDEO_ENDPOINTS`. Verification, donation, community and update features are present in both.
+Third-party licenses and attribution are retained in the corresponding notices. [Application](app/src/main/assets/licenses/NOTICE.txt) · [Android control](android-control/NOTICE.md) · [Skills](app/src/main/assets/builtin_skills/NOTICE.md) · [Analysis skill attribution](app/src/main/assets/builtin_skills/NOTICE-Pentest-Skills.md) · [Cloud drives](THIRD_PARTY_NETDISK_NOTICES.txt) · [Video components](app/src/main/assets/video_extractor/NOTICE.txt) · [Media catalog](app/src/main/assets/movie_catalog/NOTICE.txt)
 
-Release signing reads an external properties file referenced by `ONVYRA_SIGNING_PROPERTIES`; key material is never part of this repository.
-
-## Updating
-
-Each release carries a signed update manifest. The app checks it, verifies the signature against a public key shipped in the binary, and offers the matching APK for your ABI. Checksums are published with every asset.
-
-The full release procedure — version bump, signing, source archive, signed manifest and upload — is documented in [docs/RELEASING.md](docs/RELEASING.md).
-
-## License and attribution
-
-Onvyra is based on [RikkaHub](https://github.com/rikkahub/rikkahub) and is distributed under the [GNU Affero General Public License v3.0](LICENSE). If you redistribute a modified version, provide its corresponding source under the same terms. Section 13 applies if your version supports remote interaction over a network: users interacting with it must be offered the corresponding source.
-
-Third-party components keep their own licenses. See the [application notice](app/src/main/assets/licenses/NOTICE.txt), [Android control notice](android-control/NOTICE.md), [netdisk notices](THIRD_PARTY_NETDISK_NOTICES.txt) and [video extractor notice](app/src/main/assets/video_extractor/NOTICE.txt).
-
----
-
-<p align="center"><sub>Maintained by <a href="https://github.com/gegewu26-source">gegewu26-source</a></sub></p>
+Maintained by [gegewu26-source](https://github.com/gegewu26-source).

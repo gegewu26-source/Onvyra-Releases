@@ -1,9 +1,12 @@
 package com.constx.onvyra.data.datastore
 
 import com.constx.onvyra.data.ai.prompts.LEARNING_MODE_PROMPT
+import com.constx.onvyra.data.ai.prompts.LIN_AN_PROMPT
+import com.constx.onvyra.data.ai.prompts.LIN_XIA_PROMPT
 import com.constx.onvyra.data.model.Assistant
 import com.constx.onvyra.data.model.InjectionPosition
 import com.constx.onvyra.data.model.PromptInjection
+import me.rerere.ai.core.MessageRole
 import me.rerere.tts.provider.TTSProviderSetting
 import kotlin.uuid.Uuid
 
@@ -45,6 +48,23 @@ internal val DEFAULT_TTS_PROVIDERS = listOf(
 
 internal val DEFAULT_ASSISTANTS_IDS = DEFAULT_ASSISTANTS.map { it.id }
 
+internal val DEFAULT_CHARACTER_MODES = listOf(
+    PromptInjection.ModeInjection(
+        id = Uuid.parse("8c14fe30-c4aa-43d5-9949-355be75dbee1"),
+        name = "林夏（女）",
+        position = InjectionPosition.AFTER_SYSTEM_PROMPT,
+        content = LIN_XIA_PROMPT,
+        role = MessageRole.SYSTEM,
+    ),
+    PromptInjection.ModeInjection(
+        id = Uuid.parse("c023333b-957a-4f09-ae13-cde86f49bc93"),
+        name = "林安（男）",
+        position = InjectionPosition.AFTER_SYSTEM_PROMPT,
+        content = LIN_AN_PROMPT,
+        role = MessageRole.SYSTEM,
+    ),
+)
+
 val DEFAULT_MODE_INJECTIONS = listOf(
     PromptInjection.ModeInjection(
         id = Uuid.parse("b87eaf16-f5cd-4ac1-9e4f-b11ae3a61d74"),
@@ -52,4 +72,4 @@ val DEFAULT_MODE_INJECTIONS = listOf(
         position = InjectionPosition.AFTER_SYSTEM_PROMPT,
         name = "Learning Mode"
     )
-)
+) + DEFAULT_CHARACTER_MODES

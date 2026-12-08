@@ -5,6 +5,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -107,6 +110,24 @@ class ErrorParserTest {
     }
 
     @Test
+    fun `HTTP capacity errors distinguish temporary rate limits from account balance`() {
+        val throttled = capacityResponse(429, "4").generationCapacityError(
+            """{"error":{"code":"rate_limit_exceeded","message":"Too many requests"}}""",
+        )!!
+        val exhausted = capacityResponse(429, "4").generationCapacityError(codeBuddyError().toString())!!
+        val unavailable = capacityResponse(503).generationCapacityError(null)!!
+
+        assertEquals(HttpErrorCategory.OTHER, throttled.category)
+        assertEquals(429, throttled.statusCode)
+        assertEquals(4_000L, throttled.retryAfterMillis)
+        assertEquals(HttpErrorCategory.QUOTA_EXHAUSTED, exhausted.category)
+        assertFalse(exhausted.message.orEmpty().contains(creditsMessage))
+        assertEquals(503, unavailable.statusCode)
+        assertNull(unavailable.retryAfterMillis)
+        assertNull(capacityResponse(401).generationCapacityError(null))
+    }
+
+    @Test
     fun `daily quota limits and unknown numeric codes are not assumed to be billing errors`() {
         val message = "Daily quota exceeded. Retry in 59s."
         val error = Json.parseToJsonElement(
@@ -139,4 +160,13 @@ class ErrorParserTest {
         assertEquals("Upstream generation failed", error.message)
         assertNull(error.cause)
     }
+
+    private fun capacityResponse(code: Int, retryAfter: String? = null): Response =
+        Response.Builder()
+            .request(Request.Builder().url("https://model.example.test/generate").build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message("Test response")
+            .apply { retryAfter?.let { header("Retry-After", it) } }
+            .build()
 }

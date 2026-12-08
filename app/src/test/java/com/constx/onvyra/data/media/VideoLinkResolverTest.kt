@@ -27,6 +27,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoLinkResolverTest {
+    @Test fun `platform probe verifies an extensionless original video from its MP4 signature`() = runBlocking {
+        val mp4Prefix = byteArrayOf(0, 0, 0, 16) + "ftypisom".toByteArray()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            assertEquals("bytes=0-15", chain.request().header("Range"))
+            assertEquals("https://site.example.test/", chain.request().header("Referer"))
+            response(
+                chain, 206, mp4Prefix.toResponseBody("application/octet-stream".toMediaType()),
+                "Content-Type" to "application/octet-stream",
+            )
+        }.build()
+        val source = VideoLinkResolver(client).verifyDirectMediaUrl(
+            "https://cdn.example.test/original?signature=fixture",
+            headers = mapOf("Referer" to "https://site.example.test/"),
+            allowedUrl = { it.host == "cdn.example.test" },
+        )
+        assertEquals(VideoPlaybackKind.DIRECT, source.kind)
+        assertEquals("video/mp4", source.mimeType)
+    }
+
+    @Test fun `platform probe rejects a redirect away from the verified CDN`() = runBlocking {
+        val calls = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            calls.incrementAndGet()
+            response(chain, 302, headers = arrayOf("Location" to "https://other.example.test/page"))
+        }.build()
+        val error = runCatching {
+            VideoLinkResolver(client).verifyDirectMediaUrl("https://cdn.example.test/original") {
+                it.host == "cdn.example.test"
+            }
+        }.exceptionOrNull()
+        assertTrue(error is IOException)
+        assertEquals(1, calls.get())
+    }
+
     @Test fun `full public players and direct media need no HTTP resolution`() = runBlocking {
         val client = OkHttpClient.Builder().addInterceptor { error("Unexpected HTTP request") }.build()
         val resolver = VideoLinkResolver(client)

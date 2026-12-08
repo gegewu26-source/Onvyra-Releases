@@ -1,7 +1,16 @@
 package com.constx.onvyra.service
 
+import com.constx.onvyra.data.ai.agentDispatchAnnouncement
+import com.constx.onvyra.data.ai.agentWorkerName
+import com.constx.onvyra.data.ai.agentWorkflowHistory
+import com.constx.onvyra.data.ai.tools.AgentDelegationProgress
+import com.constx.onvyra.data.ai.tools.AgentDelegationStatus
+import com.constx.onvyra.data.ai.withAgentWorkerName
+import com.constx.onvyra.data.model.ChatAgentRun
+import com.constx.onvyra.data.model.ChatAgentRunStatus
 import com.constx.onvyra.data.model.Conversation
 import com.constx.onvyra.data.model.ConversationConfig
+import com.constx.onvyra.data.model.ConversationTask
 import com.constx.onvyra.data.model.MessageNode
 import com.constx.onvyra.data.model.deferTaskAnswer
 import com.constx.onvyra.data.model.isAwaitingTaskAnswer
@@ -14,6 +23,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDateTime
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.ServerToolStatus
@@ -109,6 +119,48 @@ class GenerationCheckpointSnapshotTest {
             assertFalse("Opening saved progress must not automatically execute a side effect again", it.canResumeExecution)
             assertTrue(it.approvalState is ToolApprovalState.Denied)
         }
+    }
+
+    @Test fun restartClosesChildDecisionsButKeepsNormalParentConfirmation() {
+        val workerAction = tool("worker_pending", ToolApprovalState.Pending).withAgentWorkerName("Documents")
+        val workerQuestion = tool("worker_question").copy(toolName = "ask_user").deferTaskAnswer().withAgentWorkerName("Research")
+        val parent = tool("parent_pending", ToolApprovalState.Pending)
+        val live = conversation(UIMessage.assistant("").copy(parts = listOf(workerAction, workerQuestion, parent)))
+        val restored = live.generationCheckpointSnapshot().currentMessages.last().getTools()
+        assertEquals(listOf("Documents", "Research"), restored.take(2).map { it.agentWorkerName() })
+        assertTrue(restored.take(2).all { it.isExecuted && it.approvalState is ToolApprovalState.Denied })
+        assertFalse(restored[1].isAwaitingTaskAnswer)
+        assertEquals(parent, restored.last())
+        assertTrue(live.currentMessages.last().getTools()[0].isPending)
+        assertTrue(live.currentMessages.last().getTools()[1].isAwaitingTaskAnswer)
+    }
+
+    @Test fun abandonedWorkflowHistorySurvivesReopenWithoutHidingFinishedWorkers() {
+        val request = UIMessage.user("Read two sources")
+        val worker = tool("page", output = listOf(UIMessagePart.Text("observed evidence"))).withAgentWorkerName("One")
+        val dispatch = UIMessage.assistant("").copy(parts = listOf(
+            agentDispatchAnnouncement("I assigned two workers.", request.id),
+            worker,
+        ))
+        val otherDispatch = UIMessage.assistant("").copy(parts = listOf(
+            agentDispatchAnnouncement("Older request.", Uuid.random()),
+        ))
+        val rows = listOf(
+            AgentDelegationProgress("One", AgentDelegationStatus.COMPLETED, detail = "read first source"),
+            AgentDelegationProgress("Two", AgentDelegationStatus.RUNNING, currentStep = "reading second source"),
+        )
+        val active = ChatAgentRun(request.id, ChatAgentRunStatus.RUNNING, Json.encodeToString(rows))
+        val live = Conversation.ofId(Uuid.random()).updateCurrentMessages(listOf(otherDispatch, request, dispatch))
+            .copy(config = ConversationConfig(chatTask = ConversationTask(request.id, agentRun = active)))
+        val reopened = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(live.generationCheckpointSnapshot()))
+        val response = reopened.currentMessages.last()
+        val restored = requireNotNull(response.agentWorkflowHistory())
+        assertEquals(request.id, restored.requestId)
+        assertEquals(ChatAgentRunStatus.CANCELLED, restored.status)
+        assertEquals(listOf(rows[0], rows[1].copy(status = AgentDelegationStatus.CANCELLED, currentStep = null)), restored.rows)
+        assertEquals(listOf(worker), response.getTools())
+        assertNull(reopened.currentMessages.first().agentWorkflowHistory())
+        assertNull(live.currentMessages.last().agentWorkflowHistory())
     }
 
     @Test fun completedModelRequestStillCheckpointsTheToolWorkThatFollowsIt() {

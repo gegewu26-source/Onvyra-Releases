@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -79,6 +80,7 @@ internal fun NetDiskTransfersContent(modifier: Modifier = Modifier) {
     var settings by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(DownloadFilter.ALL) }
     var removeTarget by remember { mutableStateOf<NetDiskDownloadTask?>(null) }
+    var deleteTarget by remember { mutableStateOf<NetDiskDownloadTask?>(null) }
     var pendingResume by remember { mutableStateOf<String?>(null) }
     val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val id = pendingResume
@@ -170,7 +172,10 @@ internal fun NetDiskTransfersContent(modifier: Modifier = Modifier) {
                         try { manager.open(task.id) }
                         catch (_: Exception) { toaster.show("无法打开文件，请确认文件仍存在，或到下载目录中查看") }
                     },
-                    onRemove = { removeTarget = task })
+                    onRemove = { removeTarget = task },
+                    onDelete = { deleteTarget = task },
+                    configuredConnections = connections,
+                )
             }
         }
     }
@@ -187,6 +192,15 @@ internal fun NetDiskTransfersContent(modifier: Modifier = Modifier) {
                 action { manager.remove(task.id) }; removeTarget = null
             }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { removeTarget = null }) { Text("保留") } })
+    }
+    deleteTarget?.let { task ->
+        AlertDialog(onDismissRequest = { deleteTarget = null },
+            title = { Text("删除文件和记录") },
+            text = { Text("删除“${task.fileName}”的本地文件和下载记录？此操作无法撤销。") },
+            confirmButton = { TextButton(onClick = {
+                action { manager.delete(task.id) }; deleteTarget = null
+            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("删除") } },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } })
     }
 }
 
@@ -235,7 +249,8 @@ internal val inProgressDownloadStatuses = setOf(NetDiskDownloadStatus.QUEUED, Ne
 
 @Composable
 internal fun NetDiskDownloadRow(task: NetDiskDownloadTask, index: Int, count: Int,
-    onPause: () -> Unit, onResume: () -> Unit, onCancel: () -> Unit, onOpen: () -> Unit, onRemove: () -> Unit) {
+    onPause: () -> Unit, onResume: () -> Unit, onCancel: () -> Unit, onOpen: () -> Unit, onRemove: () -> Unit,
+    onDelete: () -> Unit, configuredConnections: Int = task.connectionLimit) {
     val progress = when {
         task.status == NetDiskDownloadStatus.COMPLETED -> 1f
         task.totalBytes > 0L -> (task.downloadedBytes.toDouble() / task.totalBytes).coerceIn(0.0, 1.0).toFloat()
@@ -259,10 +274,28 @@ internal fun NetDiskDownloadRow(task: NetDiskDownloadTask, index: Int, count: In
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (progress != null) Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
             }
-            if (task.status == NetDiskDownloadStatus.DOWNLOADING) Text(
-                "${netDiskDownloadSize(task.speedBytesPerSecond)}/s · ${task.activeConnections.coerceAtLeast(0)} 个连接",
-                modifier = Modifier.testTag("netdisk-download-rate-${task.id}"),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            if (task.status == NetDiskDownloadStatus.DOWNLOADING) {
+                Text(
+                    "${netDiskDownloadSize(task.speedBytesPerSecond)}/s · ${task.activeConnections.coerceAtLeast(0)} 个连接 / 上限 ${task.connectionLimit}",
+                    modifier = Modifier.testTag("netdisk-download-rate-${task.id}"),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+                )
+                val transferInfo = buildList {
+                    if (task.mode == "SINGLE_STREAM") add("单连接下载")
+                    if (task.peakActiveConnections > 1) add("本轮峰值 ${task.peakActiveConnections}")
+                    if (task.lastHttpStatus == 429 || task.lastHttpStatus == 503) {
+                        add("本轮收到 HTTP ${task.lastHttpStatus}，已退避")
+                    }
+                }
+                if (transferInfo.isNotEmpty()) Text(
+                    transferInfo.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (configuredConnections != task.connectionLimit) Text(
+                    "暂停后点继续，本任务将使用新的连接上限 $configuredConnections。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (task.status == NetDiskDownloadStatus.PROBING) Text("正在检查文件大小和分片支持…",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (task.status == NetDiskDownloadStatus.PAUSED) Text("断点已保留，点击继续下载。",
@@ -290,6 +323,8 @@ internal fun NetDiskDownloadRow(task: NetDiskDownloadTask, index: Int, count: In
                     NetDiskDownloadStatus.COMPLETED -> {
                         FilledTonalButton(onClick = onOpen) { Text("打开文件") }
                         TextButton(onClick = onRemove) { Text("移除记录") }
+                        TextButton(onClick = onDelete, modifier = Modifier.testTag("netdisk-download-delete-${task.id}"),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("删除") }
                     }
                     NetDiskDownloadStatus.CANCELLED -> TextButton(onClick = onRemove) { Text("移除记录") }
                 }
@@ -300,10 +335,10 @@ internal fun NetDiskDownloadRow(task: NetDiskDownloadTask, index: Int, count: In
 
 @Composable
 private fun DownloadConnectionsDialog(current: Int, onDismiss: () -> Unit, onSelect: (Int) -> Unit) {
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("分片连接数") },
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("分片连接上限") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("选择每个任务允许使用的最大连接数。对新任务和下一次继续下载生效。",
+                Text("下载器会在分片充足且服务端允许时使用所选档位。对下一次开始或继续下载生效。",
                     style = MaterialTheme.typography.bodyMedium)
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(1, 4, 8, 16, 32).forEach { value ->

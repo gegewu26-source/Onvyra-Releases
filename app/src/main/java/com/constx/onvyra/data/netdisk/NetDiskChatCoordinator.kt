@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,6 +23,10 @@ class NetDiskChatCoordinator(
     private val destinationLabel: () -> String,
     private val destinationKey: () -> String = destinationLabel,
     private val enqueueWithDestination: (suspend (NetDiskDownload, String) -> String)? = null,
+    private val save: suspend (NetDiskSession, NetDiskFile) -> NetDiskSave = { _, _ ->
+        throw NetDiskException("transfer_unsupported", "本版本尚未接入此网盘的账号转存。")
+    },
+    private val waitForTransferCheck: suspend () -> Unit = { delay(2_000) },
 ) {
     private data class Entry(val file: NetDiskFile, val path: String)
     private data class Page(val directory: String, val raw: String)
@@ -36,6 +41,7 @@ class NetDiskChatCoordinator(
         val file: String, val destination: String)
     private data class Directory(val id: String, val path: String, val depth: Int)
     private data class Failure(val code: String, val message: String, val path: String? = null)
+    private data class Batch(val files: List<Entry>, val failures: MutableList<Failure>)
 
     private val lock = Any()
     private val sessions = LinkedHashMap<String, Session>(16, 0.75f, true)
@@ -71,75 +77,25 @@ class NetDiskChatCoordinator(
     suspend fun download(owner: String, shareText: String? = null, password: String = "",
         sessionId: String? = null, fileIds: List<String>? = null, allowTransfer: Boolean = false): JsonObject =
         safe("download") {
-            if (fileIds != null && (fileIds.isEmpty() || fileIds.size > MAX_FILES))
-                throw NetDiskException("invalid_selection", "请选择 1 至 200 个已解析的文件或文件夹。")
+            validateFileIds(fileIds)
             val session = session(owner, shareText, password, sessionId)
             session.mutex.withLock {
-                val failures = ArrayList<Failure>()
-                val candidates = LinkedHashMap<String, Entry>()
-                val queue = ArrayDeque<Directory>()
-                if (fileIds == null) queue.add(Directory("", "", 0))
-                else fileIds.distinct().forEach { id ->
-                    val selected = session.entries[id]
-                        ?: throw NetDiskException("file_reference_expired", "文件引用已失效，请先解析并选择文件。")
-                    if (selected.file.isDirectory) queue.add(Directory(selected.file.id, selected.path, 0))
-                    else candidates.putIfAbsent(selected.file.id, selected)
-                }
-                val visited = HashSet<String>()
-                var pages = 0
-                var exhausted = false
-                while (queue.isNotEmpty() && !exhausted) {
-                    currentCoroutineContext().ensureActive()
-                    val directory = queue.removeFirst()
-                    if (!visited.add(directory.id)) continue
-                    if (directory.depth > MAX_DEPTH) {
-                        failures.add(failure("depth_limit", directory.path)); continue
-                    }
-                    var cursor: String? = null
-                    val cursors = HashSet<String>()
-                    do {
-                        if (pages >= MAX_PAGES) {
-                            failures.add(failure("page_limit", directory.path)); exhausted = true; break
-                        }
-                        pages++
-                        val listing = try { list(session.value, directory.id, cursor) }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (error: Exception) { failures.add(failure(error, directory.path)); break }
-                        for (file in listing.files) {
-                            val item = Entry(file, childPath(directory.path, file.name))
-                            try { entry(session, file, item.path) }
-                            catch (error: NetDiskException) {
-                                failures.add(failure(error, item.path)); exhausted = true; break
-                            }
-                            if (file.isDirectory) {
-                                if (file.id !in visited) queue.add(Directory(file.id, item.path, directory.depth + 1))
-                            } else if (file.id !in candidates) {
-                                if (candidates.size >= MAX_FILES) {
-                                    failures.add(failure("batch_file_limit", item.path)); exhausted = true; break
-                                }
-                                candidates[file.id] = item
-                            }
-                        }
-                        if (exhausted) break
-                        cursor = listing.nextCursor?.takeIf(String::isNotBlank)
-                        if (cursor != null && !cursors.add(cursor)) {
-                            failures.add(failure("pagination_cycle", directory.path)); break
-                        }
-                        // Some providers hide their hard page cap by returning a null final cursor.
-                        if (pages == MAX_PAGES && cursor == null && listing.files.isNotEmpty()) {
-                            failures.add(failure("page_limit", directory.path)); exhausted = true; break
-                        }
-                    } while (cursor != null)
-                }
+                val (candidates, failures) = collectFiles(session, fileIds)
                 val destination = safeText(destinationLabel())
                 val destinationIdentity = destinationKey()
                 val submitted = LinkedHashSet<String>()
                 var enqueued = 0
                 var skipped = 0
-                val approved = if (allowTransfer) session.value.copy(extra = JsonObject(session.value.extra +
-                    ("allow_transfer" to JsonPrimitive(true)))) else session.value
+                // A download always tries the direct path before the provider can write to the cloud account.
+                val direct = session.value.copy(extra = JsonObject(session.value.extra - "allow_transfer"))
+                val approved = if (allowTransfer) direct.copy(extra = JsonObject(direct.extra +
+                    ("allow_transfer" to JsonPrimitive(true)))) else null
+                fun requireSameDestination() {
+                    if (destinationKey() != destinationIdentity)
+                        throw NetDiskException("directory_changed", "下载目录已变更，请重新提交下载。")
+                }
                 downloadMutex.withLock {
-                    for (item in candidates.values) {
+                    for (item in candidates) {
                         currentCoroutineContext().ensureActive()
                         if (destinationKey() != destinationIdentity) {
                             failures.add(failure("directory_changed", item.path)); break
@@ -151,9 +107,16 @@ class NetDiskChatCoordinator(
                             submitted.add(previous); skipped++; continue
                         }
                         try {
-                            val link = resolve(approved, item.file)
-                            if (destinationKey() != destinationIdentity)
-                                throw NetDiskException("directory_changed", "下载目录已变更，请重新提交下载。")
+                            val link = try {
+                                resolve(direct, item.file)
+                            } catch (error: NetDiskException) {
+                                if (error.reason != "transfer_required" || approved == null) throw error
+                                awaitTransfer {
+                                    requireSameDestination()
+                                    resolve(approved, item.file)
+                                }
+                            }
+                            requireSameDestination()
                             // Once a task is created it must be registered to this owner even if chat is cancelled.
                             val id = withContext(NonCancellable) {
                                 (enqueueWithDestination?.invoke(link, destinationIdentity) ?: enqueue(link)).also { taskId -> synchronized(lock) {
@@ -187,6 +150,131 @@ class NetDiskChatCoordinator(
                 }
             }
         }
+
+    suspend fun save(owner: String, shareText: String? = null, password: String = "",
+        sessionId: String? = null, fileIds: List<String>? = null): JsonObject =
+        safe("save") {
+            validateFileIds(fileIds)
+            val session = session(owner, shareText, password, sessionId)
+            session.mutex.withLock {
+                val (files, failures) = collectFiles(session, fileIds)
+                if (files.isEmpty() && failures.isEmpty()) failures.add(failure("no_transferable_files"))
+                var saved = 0
+                var skipped = 0
+                for (item in files) {
+                    currentCoroutineContext().ensureActive()
+                    try {
+                        val receipt = awaitTransfer { save.invoke(session.value, item.file) }
+                        if (receipt.alreadySaved) skipped++ else saved++
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        failures.add(failure(error, item.path))
+                    }
+                }
+                val status = when {
+                    failures.isEmpty() -> "saved"
+                    saved + skipped > 0 -> "partial"
+                    else -> "error"
+                }
+                result("save", status) {
+                    put("session_id", session.id)
+                    put("platform_name", session.value.share.platform.label)
+                    put("saved", saved)
+                    put("skipped", skipped)
+                    put("failed", failures.size)
+                    put("partial", status == "partial")
+                    put("files_found", files.size)
+                    put("errors", JsonArray(failures.take(MAX_FILES).map(::failureJson)))
+                    if (status == "error") put("error_code", failures.first().code)
+                    put("message", when (status) {
+                        "error" -> failures.first().message
+                        "partial" -> "已转存 $saved 个文件，$skipped 个此前已转存。其余文件请查看返回的错误后重试。"
+                        else -> "已转存 $saved 个文件，$skipped 个此前已转存。可在对应网盘账号的「我的文件」查看。"
+                    })
+                }
+            }
+        }
+
+    private suspend fun <T> awaitTransfer(operation: suspend () -> T): T {
+        var checks = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            checks++
+            try {
+                return operation()
+            } catch (error: NetDiskException) {
+                if (error.reason != "transfer_pending" || checks >= MAX_TRANSFER_CHECKS) throw error
+                waitForTransferCheck()
+            }
+        }
+    }
+
+    private fun validateFileIds(fileIds: List<String>?) {
+        if (fileIds != null && (fileIds.isEmpty() || fileIds.size > MAX_FILES)) {
+            throw NetDiskException("invalid_selection", "请选择 1 至 200 个已解析的文件或文件夹。")
+        }
+    }
+
+    private suspend fun collectFiles(session: Session, fileIds: List<String>?): Batch {
+        val failures = ArrayList<Failure>()
+        val candidates = LinkedHashMap<String, Entry>()
+        val queue = ArrayDeque<Directory>()
+        if (fileIds == null) queue.add(Directory("", "", 0))
+        else fileIds.distinct().forEach { id ->
+            val selected = session.entries[id]
+                ?: throw NetDiskException("file_reference_expired", "文件引用已失效，请先解析并选择文件。")
+            if (selected.file.isDirectory) queue.add(Directory(selected.file.id, selected.path, 0))
+            else candidates.putIfAbsent(selected.file.id, selected)
+        }
+        val visited = HashSet<String>()
+        var pages = 0
+        var exhausted = false
+        while (queue.isNotEmpty() && !exhausted) {
+            currentCoroutineContext().ensureActive()
+            val directory = queue.removeFirst()
+            if (!visited.add(directory.id)) continue
+            if (directory.depth > MAX_DEPTH) {
+                failures.add(failure("depth_limit", directory.path)); continue
+            }
+            var cursor: String? = null
+            val cursors = HashSet<String>()
+            do {
+                if (pages >= MAX_PAGES) {
+                    failures.add(failure("page_limit", directory.path)); exhausted = true; break
+                }
+                pages++
+                val listing = try { list(session.value, directory.id, cursor) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { failures.add(failure(error, directory.path)); break }
+                for (file in listing.files) {
+                    val item = Entry(file, childPath(directory.path, file.name))
+                    try { entry(session, file, item.path) }
+                    catch (error: NetDiskException) {
+                        failures.add(failure(error, item.path)); exhausted = true; break
+                    }
+                    if (file.isDirectory) {
+                        if (file.id !in visited) queue.add(Directory(file.id, item.path, directory.depth + 1))
+                    } else if (file.id !in candidates) {
+                        if (candidates.size >= MAX_FILES) {
+                            failures.add(failure("batch_file_limit", item.path)); exhausted = true; break
+                        }
+                        candidates[file.id] = item
+                    }
+                }
+                if (exhausted) break
+                cursor = listing.nextCursor?.takeIf(String::isNotBlank)
+                if (cursor != null && !cursors.add(cursor)) {
+                    failures.add(failure("pagination_cycle", directory.path)); break
+                }
+                // Some providers hide their hard page cap by returning a null final cursor.
+                if (pages == MAX_PAGES && cursor == null && listing.files.isNotEmpty()) {
+                    failures.add(failure("page_limit", directory.path)); exhausted = true; break
+                }
+            } while (cursor != null)
+        }
+        return Batch(candidates.values.toList(), failures)
+    }
 
     suspend fun status(owner: String, taskIds: List<String>? = null): JsonObject = safe("status") {
         checkOwner(owner)
@@ -288,7 +376,7 @@ class NetDiskChatCoordinator(
             "auth_required", "invalid_credential" -> "需要登录或更新网盘账号，请在网盘页面完成登录后重试。"
             "verification_required" -> "网盘要求官方验证，请到网盘页面完成验证后重试。"
             "password_required", "invalid_password" -> "分享提取码缺失或不正确，请补充后重试。"
-            "transfer_required" -> "该文件需要转存到网盘账号，确认会占用云盘空间后可设置 allow_transfer=true 重试。"
+            "transfer_required" -> "服务商要求先把此文件转存到已登录的网盘账号才能下载。"
             "share_expired" -> "分享已失效，请提供有效分享链接。"
             "share_token_expired" -> "分享访问凭证已失效，请重新解析链接。"
             "unsupported_link", "unsupported_platform" -> "未识别到当前支持的网盘分享链接。"
@@ -302,7 +390,12 @@ class NetDiskChatCoordinator(
             "page_limit" -> "本次已达到 100 页读取边界，无法确认是否已读完；请解析并选择更小的子目录核对或继续。"
             "batch_file_limit" -> "本次最多提交 200 个文件，请缩小文件或目录选择后继续。"
             "file_limit" -> "网盘限制了此文件的直接下载，请登录网盘后重试或在官方页面查看文件权限。"
-            "transfer_pending" -> "网盘尚未确认转存结果，云盘中的转存文件保留，请查看转存状态后重试。"
+            "transfer_pending" -> "网盘仍在处理或尚未确认结果，稍后可以继续检查原转存记录。"
+            "transfer_unconfirmed" -> "网盘未确认转存请求是否成功。请先到网盘查看已有文件。"
+            "transfer_receipt_unavailable" -> "无法保存或读取转存记录，请检查应用存储后重试。"
+            "transfer_failed" -> "网盘返回转存失败，请检查账号状态或网盘空间。"
+            "transfer_unsupported" -> "本版本尚未接入此网盘的账号转存，请在官方网盘页面保存。"
+            "no_transferable_files" -> "此选择中没有可转存的文件。"
             "invalid_response" -> "网盘未返回可识别的结果，请稍后重试或到官方页面检查分享状态。"
             "depth_limit" -> "目录超过 32 层，请解析并选择更深层的子目录继续。"
             "pagination_cycle" -> "网盘返回重复分页，已停止读取以避免重复下载。"
@@ -338,6 +431,7 @@ class NetDiskChatCoordinator(
         private const val MAX_SESSIONS = 32
         private const val MAX_ENTRIES = 10_000
         private const val MAX_FILES = 200
+        private const val MAX_TRANSFER_CHECKS = 4
         private const val MAX_PAGES = 100
         private const val MAX_DEPTH = 32
         private const val MAX_OWNED_TASKS = 400

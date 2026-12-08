@@ -2,6 +2,7 @@ package com.constx.onvyra.data.skills
 
 import android.content.Context
 import android.content.res.AssetManager
+import android.util.Log
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -16,6 +17,13 @@ import java.io.FileNotFoundException
 internal object BuiltinSkills {
     private const val ASSETS_ROOT = "builtin_skills"
     private const val VERSION_FILE = ".version"
+    private val developmentSkills = listOf(
+        "android-emulator-skill",
+        "android-gradle-logic",
+        "android-release",
+        "flutter",
+        "skill-creator",
+    )
 
     /**
      * 当 App 安装/更新时间变化时，将 assets 中的内置技能完整解压到 [targetDir]，替换旧内容。
@@ -28,15 +36,31 @@ internal object BuiltinSkills {
             .lastUpdateTime
             .toString()
         val versionFile = targetDir.resolve(VERSION_FILE)
-        if (versionFile.exists() && versionFile.readText() == stamp) return
+        if (versionFile.isFile && versionFile.readText() == stamp && hasSkillManifest(targetDir)) return
 
         // 先完整解压到临时目录再替换，避免中途失败留下半套文件
         val staging = targetDir.resolveSibling(".${targetDir.name}.staging")
         staging.deleteRecursively()
         staging.mkdirs()
         val assets = context.assets
-        assets.list(ASSETS_ROOT).orEmpty().forEach { name ->
-            assets.copyTree("$ASSETS_ROOT/$name", staging.resolve(name))
+        try {
+            assets.list(ASSETS_ROOT).orEmpty().forEach { name ->
+                assets.copyTree("$ASSETS_ROOT/$name", staging.resolve(name))
+            }
+            check(hasSkillManifest(staging)) { "No built-in skill manifests were extracted" }
+        } catch (failure: Exception) {
+            staging.deleteRecursively()
+            // Keep an older working library when an update cannot refresh it.
+            if (hasSkillManifest(targetDir)) throw failure
+            check(staging.mkdirs()) { "Cannot prepare built-in skill recovery directory" }
+            Log.w("BuiltinSkills", "Trying the bundled development skills after extraction failed", failure)
+            recoverDevelopmentSkills(staging) { name, output ->
+                assets.copyTree("$ASSETS_ROOT/$name", output)
+            }
+            if (!hasSkillManifest(staging)) {
+                staging.deleteRecursively()
+                throw failure
+            }
         }
         staging.resolve(VERSION_FILE).writeText(stamp)
 
@@ -44,6 +68,22 @@ internal object BuiltinSkills {
         if (!staging.renameTo(targetDir)) {
             staging.deleteRecursively()
             error("Failed to move builtin skills into ${targetDir.absolutePath}")
+        }
+    }
+
+    private fun hasSkillManifest(root: File): Boolean =
+        root.listFiles()?.any { directory ->
+            directory.isDirectory && directory.resolve("SKILL.md").isFile
+        } == true
+
+    internal fun recoverDevelopmentSkills(staging: File, copy: (String, File) -> Unit) {
+        for (name in developmentSkills) {
+            val output = staging.resolve(name)
+            try {
+                copy(name, output)
+            } catch (_: java.io.IOException) {
+                output.deleteRecursively()
+            }
         }
     }
 

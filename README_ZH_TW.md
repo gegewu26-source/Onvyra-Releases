@@ -1,7 +1,7 @@
 # Onvyra
 
 <p align="center">
-  <img src="docs/icon.png" width="120" alt="Onvyra">
+  <img src="app/src/main/res/drawable-nodpi/mascot_art.webp" width="120" alt="Onvyra">
 </p>
 
 <p align="center">
@@ -105,7 +105,7 @@ android-control/         手機操控核心
 
 ## 授權與來源
 
-Onvyra 衍生自 [RikkaHub](https://github.com/rikkahub/rikkahub)，採用 [GNU Affero 通用公眾授權條款第 3 版（AGPL-3.0）](LICENSE)散布。再散布修改版本時，須依同樣條款提供對應原始碼。若修改版支援透過網路遠端互動，第 13 條要求向這些使用者提供取得對應原始碼的方式。
+Onvyra 依 [GNU Affero 通用公眾授權條款第 3 版（AGPL-3.0）](LICENSE)散布。安裝包與相應的原始碼會一同放在 GitHub Release。
 
 第三方元件沿用各自的授權與署名。請參閱[應用程式聲明](app/src/main/assets/licenses/NOTICE.txt)、[Android 控制聲明](android-control/NOTICE.md)、[網路硬碟相關聲明](THIRD_PARTY_NETDISK_NOTICES.txt)及[影片擷取元件聲明](app/src/main/assets/video_extractor/NOTICE.txt)。
 

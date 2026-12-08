@@ -27,7 +27,7 @@ internal data class AppUpdateRelease(
 /** Signed bytes are verified before JSON is interpreted. The signing private key stays offline. */
 internal class AppUpdateManifestVerifier(
     publicKeyBase64: String,
-    private val allowedOrigin: String,
+    private val allowedDownloadBaseUrl: String,
     private val applicationId: String = "com.constx.onvyra",
 ) {
     private val publicKey by lazy {
@@ -69,7 +69,7 @@ internal class AppUpdateManifestVerifier(
             val abi = download.text("abi", 30)
             require(abi in setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64", "universal"))
             val url = download.text("url", 2_048)
-            requireTrustedUpdateUrl(url, allowedOrigin)
+            requireTrustedUpdateUrl(url, allowedDownloadBaseUrl)
             val sha = download.text("sha256", 64).lowercase()
             require(sha.matches(Regex("[0-9a-f]{64}"))) { "Invalid package checksum" }
             val size = download["sizeBytes"]?.jsonPrimitive?.longOrNull ?: error("Missing package size")
@@ -87,14 +87,18 @@ internal class AppUpdateManifestVerifier(
     }
 }
 
-internal fun requireTrustedUpdateUrl(value: String, allowedOrigin: String) {
+internal fun requireTrustedUpdateUrl(value: String, allowedDownloadBaseUrl: String) {
     val url = URI(value)
-    val origin = URI(allowedOrigin)
-    require(url.scheme == "https" && url.host?.lowercase() == origin.host?.lowercase() &&
-        url.port == origin.port && url.userInfo == null && url.rawQuery == null && url.fragment == null &&
-        url.rawPath.startsWith("/onvyra-updates/releases/") && url.rawPath.endsWith(".apk") &&
-        '%' !in url.rawPath && '\\' !in url.rawPath &&
-        url.rawPath.split('/').none { it == "." || it == ".." }) { "Update download URL is not trusted" }
+    val base = URI(allowedDownloadBaseUrl)
+    val basePath = base.rawPath.orEmpty()
+    val path = url.rawPath.orEmpty()
+    val releasePath = path.removePrefix(basePath).split('/')
+    require(base.scheme == "https" && basePath.endsWith('/') &&
+        url.scheme == "https" && url.host?.equals(base.host, ignoreCase = true) == true &&
+        url.port == base.port && url.userInfo == null && url.rawQuery == null && url.fragment == null &&
+        path.startsWith(basePath) && '%' !in path && '\\' !in path &&
+        releasePath.size == 2 && releasePath.none { it.isEmpty() || it == "." || it == ".." } &&
+        releasePath.last().endsWith(".apk")) { "Update download URL is not trusted" }
 }
 
 private fun JsonObject.text(key: String, max: Int, allowBlank: Boolean = false): String {

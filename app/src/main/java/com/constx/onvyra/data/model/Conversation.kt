@@ -64,37 +64,25 @@ data class Conversation(
     }
 
     fun updateCurrentMessages(messages: List<UIMessage>): Conversation {
-        val newNodes = this.messageNodes.toMutableList()
-
+        var changedNodes: MutableList<MessageNode>? = null
         messages.forEachIndexed { index, message ->
-            val node = newNodes
-                .getOrElse(index) { message.toMessageNode() }
-
-            val newMessages = node.messages.toMutableList()
-            var newMessageIndex = node.selectIndex
-            if (newMessages.any { it.id == message.id }) {
-                newMessages[newMessages.indexOfFirst { it.id == message.id }] = message
-            } else {
-                newMessages.add(message)
-                newMessageIndex = newMessages.lastIndex
+            val node = messageNodes.getOrNull(index)
+            val candidateIndex = node?.messages?.indexOfFirst { it.id == message.id } ?: -1
+            if (node != null && candidateIndex >= 0 && node.messages[candidateIndex] == message) {
+                return@forEachIndexed
             }
-
-            val newNode = node.copy(
-                messages = newMessages,
-                selectIndex = newMessageIndex
-            )
-
-            // 更新newNodes
-            if (index > newNodes.lastIndex) {
-                newNodes.add(newNode)
-            } else {
-                newNodes[index] = newNode
+            val nodes = changedNodes ?: messageNodes.toMutableList().also { changedNodes = it }
+            when {
+                node == null -> nodes.add(message.toMessageNode())
+                candidateIndex < 0 -> nodes[index] = node.copy(
+                    messages = node.messages + message, selectIndex = node.messages.size,
+                )
+                else -> nodes[index] = node.copy(messages = node.messages.toMutableList().apply {
+                    this[candidateIndex] = message
+                })
             }
         }
-
-        return this.copy(
-            messageNodes = newNodes
-        )
+        return changedNodes?.let { copy(messageNodes = it) } ?: this
     }
 
     companion object {

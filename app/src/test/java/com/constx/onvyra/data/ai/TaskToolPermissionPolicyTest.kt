@@ -44,7 +44,9 @@ class TaskToolPermissionPolicyTest {
             assertFalse(requiresTaskToolApproval(CONFIRM_CHANGES, tool(name), args))
         }
         assertTrue(requiresTaskToolApproval(CONFIRM_CHANGES, tool("netdisk_download"), args))
+        assertTrue(requiresTaskToolApproval(CONFIRM_CHANGES, tool("netdisk_save"), args))
         assertFalse(requiresTaskToolApproval(AUTONOMOUS, tool("netdisk_download"), args))
+        assertFalse(requiresTaskToolApproval(AUTONOMOUS, tool("netdisk_save"), args))
         assertTrue(requiresTaskToolApproval(AUTONOMOUS, tool("netdisk_download", declared = true), args))
         assertFalse(requiresTaskToolApproval(FULL_ACCESS, tool("netdisk_download", declared = true), args))
     }

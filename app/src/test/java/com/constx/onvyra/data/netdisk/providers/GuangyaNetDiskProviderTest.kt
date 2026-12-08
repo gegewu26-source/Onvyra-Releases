@@ -47,7 +47,7 @@ class GuangyaNetDiskProviderTest {
         assertFalse(link.headers.containsKey("Authorization"))
     }
 
-    @Test fun restrictedDownloadRestoresOnlyAfterConsentAndReusesItsNewRetainedFolder() = runBlocking {
+    @Test fun explicitSaveDoesNotFetchADownloadLinkAndLaterDownloadReusesTheSavedFile() = runBlocking {
         var creates = 0; var restores = 0; var personalLinks = 0
         val provider = GuangyaNetDiskProvider(NetDiskHttp(client { request ->
             val path = request.url.encodedPath.substringAfter("/userres/v1/")
@@ -88,14 +88,49 @@ class GuangyaNetDiskProviderTest {
         assertReason("auth_required") { provider.resolve(session, file, "") }
         assertReason("transfer_required") { provider.resolve(session, file, "account-token") }
         assertEquals(0, creates)
-        val allowed = session.copy(extra = JsonObject(session.extra + ("allow_transfer" to JsonPrimitive(true))))
-        repeat(2) { assertTrue(provider.resolve(allowed, file, "account-token").note!!.contains("保留")) }
+        assertFalse(provider.save(session, file, "account-token").alreadySaved)
+        assertTrue(provider.save(session, file, "account-token").alreadySaved)
+        assertEquals(0, personalLinks)
+        assertReason("transfer_required") { provider.resolve(session, file, "different-account-token") }
+        repeat(2) { assertTrue(provider.resolve(session, file, "account-token").note!!.contains("保留")) }
         assertEquals(1, creates); assertEquals(1, restores); assertEquals(2, personalLinks)
     }
 
     @Test fun businessPasswordErrorsAreNotAnEmptySuccessfulShare() = runBlocking {
         val provider = GuangyaNetDiskProvider(NetDiskHttp(client { """{"code":209,"msg":"提取码错误"}""" }))
         assertReason("password_required") { provider.open(share, "") }
+    }
+
+    @Test fun uncertainFolderCreationIsReconciledBeforeSaving() = runBlocking {
+        var created = 0
+        var restored = 0
+        var folderName = ""
+        val provider = GuangyaNetDiskProvider(NetDiskHttp(client { request ->
+            when (request.url.encodedPath.substringAfter("/userres/v1/")) {
+                "file/create_dir" -> {
+                    created++
+                    folderName = body(request).getValue("dirName").jsonPrimitive.content
+                    response("{}")
+                }
+                "file/get_file_list" -> when (body(request).getValue("parentId").jsonPrimitive.content) {
+                    "" -> response("""{"list":[{"fileId":"folder-id","fileName":"$folderName","resType":2}]}""")
+                    "folder-id" -> response("""{"list":[{"fileId":"copied","fileName":"a.txt","resType":1,"fileSize":3}]}""")
+                    else -> error("Unexpected reconciliation target")
+                }
+                "restore_share" -> {
+                    restored++
+                    assertEquals("folder-id", body(request).getValue("parentId").jsonPrimitive.content)
+                    response("{}")
+                }
+                else -> error("Unexpected request")
+            }
+        }))
+        val session = NetDiskSession(share, token = "share-token")
+        val file = NetDiskFile("original", "a.txt", size = 3)
+        assertReason("transfer_unconfirmed") { provider.save(session, file, "account-token") }
+        assertFalse(provider.save(session, file, "account-token").alreadySaved)
+        assertEquals(1, created)
+        assertEquals(1, restored)
     }
 
     private suspend fun assertReason(reason: String, action: suspend () -> Any?) {

@@ -15,13 +15,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
-class BaiduNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
+class BaiduNetDiskProvider(
+    private val http: NetDiskHttp,
+    transferReceipts: NetDiskTransferReceipts? = null,
+) : NetDiskProvider {
     override val platform = NetDiskPlatform.BAIDU
-    private val transfers = mutableMapOf<String, BaiduSavedFile>()
-    private val transferLock = Mutex()
+    private val transfers = transferReceipts?.cache(platform, BaiduSavedFile.serializer())
+        ?: NetDiskTransferCache(null, BaiduSavedFile.serializer())
+    private val transferLock = transferReceipts?.mutex(platform) ?: Mutex()
     private val appAgent = "netdisk;12.24.6;piano;android-android;16;JSbridge4.4.0;jointBridge;1.1.0"
 
     private fun headers(session: NetDiskSession?, credential: String, app: Boolean = false): Map<String, String> {
@@ -81,14 +86,20 @@ class BaiduNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
         if (file.isDirectory) throw NetDiskException("is_directory", "请先打开文件夹，再选择文件。")
         val direct = try { directShareDownload(session, file, credential) } catch (e: CancellationException) { throw e }
         catch (e: NetDiskException) {
-            if (e.reason in setOf("network", "rate_limited", "password_required", "share_expired", "verification_required")) throw e
+            if (e.reason != "transfer_required") throw e
             null
         }
         if (direct != null) return direct
         if (credential.isBlank()) throw NetDiskException("auth_required", "百度网盘要求登录后获取此文件的下载地址，请先配置有效 Cookie。")
-        if (!session.extra.ndFlag("allow_transfer")) throw NetDiskException("transfer_required",
-            "百度未允许此文件直接下载。继续将仅把此文件转存到本人网盘新建的 Onvyra 临时目录；文件会保留并占用空间，不会自动删除。")
-        return transferLock.withLock { transferredDownload(session, file, credential) }
+        return transferLock.withLock {
+            val key = baiduTransferKey(session, file, credential)
+            val entry = transfers[key]?.takeIf { it.path.isNotBlank() } ?: run {
+                if (!session.extra.ndFlag("allow_transfer")) throw NetDiskException("transfer_required",
+                    "百度未允许此文件直接下载，需要先转存到已登录的网盘。")
+                saveFile(session, file, credential, key)
+            }
+            transferredDownload(session, file, credential, entry)
+        }
     }
 
     private suspend fun directShareDownload(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskDownload? {
@@ -111,8 +122,16 @@ class BaiduNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
             mapOf("User-Agent" to appAgent, "Referer" to "https://pan.baidu.com/"), "下载地址有时效，请及时下载。")
     }
 
-    private suspend fun transferredDownload(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskDownload {
-        val key = baiduTransferKey(session, file, credential)
+    override suspend fun save(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskSave =
+        transferLock.withLock {
+            if (credential.isBlank()) throw NetDiskException("auth_required", "请先登录百度网盘。")
+            val key = baiduTransferKey(session, file, credential)
+            val alreadySaved = transfers[key]?.path?.isNotBlank() == true
+            if (!alreadySaved) saveFile(session, file, credential, key)
+            NetDiskSave(alreadySaved)
+        }
+
+    private suspend fun saveFile(session: NetDiskSession, file: NetDiskFile, credential: String, key: String): BaiduSavedFile {
         val saved = transfers[key] ?: run {
             val bdstoken = getBdstoken(credential)
             val directory = "/Onvyra临时转存/reader49-${UUID.randomUUID()}"
@@ -163,6 +182,12 @@ class BaiduNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
             }
             if (entry.path.isBlank()) throw NetDiskException("transfer_pending", "百度转存请求已经提交，文件尚未就绪，请稍后重试；不会重复转存。")
         }
+        return entry
+    }
+
+    private suspend fun transferredDownload(
+        session: NetDiskSession, file: NetDiskFile, credential: String, entry: BaiduSavedFile,
+    ): NetDiskDownload {
         val endpoint = "https://d.pcs.baidu.com/rest/2.0/pcs/file".toHttpUrl().newBuilder().apply {
             mapOf("method" to "locatedownload", "app_id" to "250528", "clienttype" to "17", "ver" to "4.0",
                 "ant" to "1", "check_blue" to "1", "es" to "1", "esl" to "1", "path" to entry.path,
@@ -207,6 +232,7 @@ class BaiduNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
     }
 }
 
+@Serializable
 private data class BaiduSavedFile(val directory: String, val path: String, val fileId: String, val submitted: Boolean = false)
 private fun decodedSeKey(value: String) = runCatching { URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }.getOrDefault(value)
 private fun baiduTransferKey(session: NetDiskSession, file: NetDiskFile, credential: String): String =
@@ -224,6 +250,8 @@ internal fun baiduResult(response: NetDiskResponse, fallback: String): JsonObjec
         errno in setOf(-9L, -12L) -> "password_required"
         errno in setOf(-20L, 112L, 9019L) -> "verification_required"
         errno in setOf(-7L, 115L) || response.status == 404 -> "share_expired"
+        response.status == 403 -> "verification_required"
+        response.status in 200..299 && (message.contains("转存后下载") || message.contains("保存后下载")) -> "transfer_required"
         else -> "provider_error"
     }
     throw NetDiskException(reason, "$fallback（$errno）：$message".take(260))

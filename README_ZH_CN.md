@@ -1,114 +1,115 @@
 # Onvyra
 
-<p align="center">
-  <img src="docs/icon.png" width="120" alt="Onvyra">
-</p>
+<p align="center"><img src="app/src/main/res/drawable-nodpi/mascot_art.webp" width="120" alt="Onvyra"></p>
 
-<p align="center">
-  <b>Android AI 客户端 · 多模型对话 · 本地工作区 · 手机操控 · 阅读与媒体</b><br>
-  <sub>An Android AI client for multi-model chat, a local workspace, device control, reading and media.</sub>
-</p>
+**笔趣阁小说、网盘解析、影视播放、Android 应用分析和 AI 子代理，集成在同一个原生 Android 应用里。**
 
-<p align="center">
-  <a href="https://github.com/gegewu26-source/Onvyra-Releases/releases/latest">下载最新版</a>
-  ·
-  <a href="CHANGELOG.md">更新日志</a>
-  ·
-  <a href="LICENSE">AGPL-3.0</a>
-</p>
+[下载与源码](https://github.com/gegewu26-source/Onvyra-Releases/releases) · [版本记录](CHANGELOG.md) · [AGPL-3.0](LICENSE) · [English](README.md)
 
-<p align="center">
-  <a href="README.md">English</a> ·
-  简体中文 ·
-  <a href="README_ZH_TW.md">繁體中文</a> ·
-  <a href="README_JA.md">日本語</a>
-</p>
+`2.7.5-reader.75` 是本仓库的首次公开源码版本。Onvyra 无需注册账号，聊天记录默认保存在设备上。AI 功能使用自己配置的模型服务或网关。
 
----
+## 小说、漫画和有声书
 
-## 这是什么
+- **笔趣阁等书源。** 可搜索新笔趣阁、笔趣阁 Piquge、笔趣阁 BZ 等来源，按书名或作者聚合查找，查看章节校验状态并为同一本书切换来源。搜索可以停止或继续。内置 489 条书源规则，涵盖 442 条文字、41 条漫画和 6 条有声规则，收录及可用性取决于来源。
+- **书架和书城。** 小说、漫画和有声书分开浏览。小说书城有男生、女生频道、分类与推荐。书架支持列表或网格、按最近阅读、书名或章节排序，以及从上次位置继续。
+- **小说阅读。** 支持横向分页、纵向连续阅读、自动滚动、调节字号、行距、亮度和背景。可添加定位书签、搜索书内正文并跳转。文字小说可缓存目录和正文供离线阅读。
+- **漫画与听书。** 漫画支持横向翻页、纵向滚动及图片间距设置。有声书支持选章、拖动进度、快进快退、倍速和失败重试。
 
-Onvyra 是一款原生 Android 应用，用来和你已经在用的 AI 模型对话。会话、文件、阅读器和内置网页服务都跑在手机上：没有 Onvyra 账号，也没有 Onvyra 服务器保存你的聊天记录。
+## 网盘解析、转存与下载
 
-你自备模型服务——自己的 API Key、自建网关或兼容中转——应用提供的是好用的客户端：带上下文压缩的长对话、文件与文档处理、供模型读写的沙箱工作区、浏览器界面，以及阅读和影视功能。
+- **11 家分享适配。** 蓝奏云、蓝奏云优享版、123 云盘、阿里云盘、夸克网盘、UC 网盘、百度网盘、迅雷云盘、115 网盘、移动云盘和光鸭云盘。
+- **解析与浏览。** 支持从分享文案提取网址和提取码、逐层查看目录、复制可用直链。支持的平台可以登录并浏览个人网盘。
+- **单独转存或下载。** 支持的平台可将选中的文件或目录转存到账号，也可直接发起下载。需要先转存的平台，在转存就绪后继续下载。聊天内可以提交任务并查看状态。
+- **传输管理。** 可选择保存目录，查看进度、大小、速度和连接数，暂停、继续、取消、重试或打开已下载文件。支持分片并发、断点续传和服务端限流退避。
 
-## 功能一览
+## 电影、电视和视频链接
 
-| | |
+- **搜影视、选集和换源。** 可按片名、年份、类型和集数查找电影、电视剧、综艺或动漫，打开可用线路，在播放器中选集、切换来源和画质。
+- **解析分享链接。** 支持尝试读取抖音、哔哩哔哩和小红书分享链接中的原始视频流。取得可播放直流后在助手消息中打开原生播放器，发送的消息保留文字和链接。部分分享可由应用直接解析，不消耗模型 Token。
+- **抖音合集和短剧。** 来源提供可用目录时可选集、播放上一集或下一集、开启自动连播。播放中可准备下一集，目录加载失败时可刷新。
+- **原生内嵌和全屏播放。** 适配横竖画面，支持倍速、进度、选轨、缩放和平移，全屏手势可调进度、亮度和音量。同一会话内滚出画面会暂停并短时保留缓冲，切换会话后释放播放器。
+
+原始流、无水印版本、画质和合集目录取决于来源的公开资源、访问权限和网络。公开构建的四个可选影视适配器默认留空。 [播放说明](docs/inline-video-preview.md) · [影视来源](docs/movie-source-discovery.md) · [站点配置](docs/local-configuration.md)
+
+## Android 逆向分析、网页读取与工作区
+
+- **APK 逆向分析与验证。** 内置 Skills 提供应用完整性检查、APK 和清单检查、DEX 与原生库静态分析、依赖梳理、授权环境中的运行观察，以及证据记录与报告流程。分析所用的反编译器或其他外部工具按任务另行连接或准备。
+- **网页和公开接口资料读取。** 内置免搜索 Key 的网页搜索，支持按站点筛选、查看来源、提取网页正文和按页读取 PDF。部分页面可尝试 JavaScript 渲染后再读取。可配置 Tavily、Exa、SearXNG、Brave、秘塔、博查、智谱、豆包等搜索服务。
+- **技能管理。** 内置 48 项技能入口，覆盖 Android 开发、构建、调试和应用分析等用途。支持创建技能、导入本地文件或 GitHub 中的技能内容，按助手或会话选择并按需加载。
+- **文件与终端。** 支持创建多个工作区，浏览、导入、编辑、预览、共享和导出文件。选定工作区后，可授权模型读取、写入、精确编辑文件或执行 Shell。可配置 PRoot Linux 环境，多标签终端在手机内使用。
+- **MCP 与本地工具。** 支持 Streamable HTTP、SSE、OAuth、JSON 导入，以及按工具配置启用、参数和确认。应用还提供 JavaScript 计算、时间、剪贴板、向用户提问、图表、朗读，以及经授权的屏幕使用时间和日历工具。
+
+[扩展与技能](docs/builtin-skills.md) · [网页搜索](docs/builtin-web-search.md) · [网页正文读取](docs/builtin-web-fetch.md)
+
+## AI 子代理、目标、计划与定时任务
+
+- **子代理分工。** 主助手可根据任务决定是否委派，也可通过消息或斜杠菜单明确启用。主助手公布实际分工，子代理最多两项并行，其余排队，结果交给父代理汇总和核对。
+- **独立模型和进度。** 两个工作槽位可分别配置模型，未配置时跟随主助手。可点击角色查看任务、进度、工具摘要和结果。总览默认显示最多五个角色，更多角色可展开。角色状态配有待机、运行和双人互动动画。
+- **目标、计划与斜杠快捷键。** 目标模式可持续推进并核对完成条件，遇到阻塞时暂停。计划模式先生成计划，经用户确认再执行。使用 `/` 打开菜单，`/1`、`/2`、`/3` 分别选择目标、子代理和计划。任务运行时也可追加要求。
+- **定时执行。** 可用自然语言或表单建立一次、每日和每周任务，指定执行助手和提示词，启停、编辑、查看运行状态与结果会话。执行时间受 Android 后台调度和网络影响。
+
+## 手机操控和电脑浏览器访问
+
+- **可选的 Android 操控。** 授权后可在独立虚拟屏上识别控件、点击、滑动、输入、等待和截图。实时预览可拖动、缩放、全屏，也可在登录或需要确认时人工接管。提供变更前确认、自主模式和完全访问三档。独立虚拟屏要求 Android 14 或更新版本，以及受支持的设备调试或 Root 环境与相关系统权限。
+- **电脑浏览器。** 手机可启动内置 Web 服务，设置端口、访问范围和密码。支持使用浏览器管理会话和文件夹、发送和编辑消息、查看流式回复、处理工具审批，以及在侧栏预览 HTML、SVG、XML、Markdown 和 Mermaid。锁定及临时会话不对 Web 界面开放。
+
+[Android 操控文档](docs/android-control.md) · [Web 前端](web-ui/)
+
+## AI 生图、视频、GIF、语音与翻译
+
+- **独立媒体创作。** 支持文生图、参考图和编辑图片，以及按模型能力生成视频或 GIF。部分模型支持参考视频、首尾帧、续作或音频。可调整比例、清晰度、时长、输出格式等受支持的参数。草稿、素材和生成版本可保留、重试、另存和分享。
+- **创作服务。** 支持 OpenAI、阿里云、火山引擎、MiniMax 和 OpenRouter 类型，实际能力随所选模型而定。
+- **语音输入与对话。** 支持麦克风听写和连续语音对话。实时对话需配置支持语音活动检测的语音识别服务。支持 Android 系统和可配置的在线语音合成服务，可试听、调整语速、选音色或在生成结束后朗读。
+- **翻译与文档。** 聊天内可翻译消息，独立翻译页支持目标语言和历史。可发送图片、手绘、音频、视频和文档。支持 PDF、DOCX、PPTX、EPUB 文本提取，以及按模型配置直接读图或调用 OCR。
+- **富文本与交互预览。** 支持 Markdown、代码高亮、LaTeX、Mermaid、SVG 预览和助手回复中的 HTML 交互小窗，可查看源码。 [内嵌 HTML 预览](docs/inline-html-preview.md)
+
+## 模型、助手与聊天管理
+
+- **模型接入。** 支持 OpenAI 兼容接口、Gemini 和 Claude，可配置 API 地址、密钥和请求头，获取或手动添加模型。可以按会话换模型和思考档。翻译、OCR、上下文压缩、媒体创作和两个子代理各有专用模型设置。
+- **自定义助手。** 可设置头像、系统提示词、生成参数、权限、工具及正则，导入兼容的 SillyTavern 角色卡，保存快捷消息、模式和世界书。内置学习模式，以及可编辑和删除的林夏（女）、林安（男）角色提示词。
+- **聊天与历史。** 支持流式回复、停止、排队追加、编辑重跑、切换分支、收藏、搜索、置顶、归档、文件夹、锁定及两种临时聊天。可导出 Markdown 或 PNG 长图。长对话可压缩上下文，原消息仍可回看。长期记忆、引用近期聊天和自动标题可按需开启。
+- **备份与数据迁移。** 支持本地 ZIP、WebDAV、S3 兼容备份和恢复。可导入受支持的 Chatbox 聊天及配置，或导入 Cherry Studio 服务商配置。提供文件管理、备份提醒、聊天统计、Token 用量和可选请求日志。
+- **界面与通知。** 支持深浅色、动态取色、自定义主题与字体、八种界面语言、生成完成通知、实时生成状态、桌面快捷方式和可选悬浮球。支持 HTTP 或 SOCKS5 代理及请求重试。
+
+## 下载与安装
+
+从 [GitHub Releases](https://github.com/gegewu26-source/Onvyra-Releases/releases) 下载对应文件。应用要求 **Android 8.0（API 26）或更新版本**。
+
+| 文件类别 | 用途 |
 | --- | --- |
-| **多模型对话** | 可添加任意数量的服务商，按会话选择模型、随时切换助手。长对话自动压缩上下文，历史记录仍可回查。 |
-| **工具与搜索** | 内置网页搜索和网页读取、PDF 正文分页提取、MCP 服务、按任务加载的 Skills，以及模型可读写的工作区。 |
-| **手机操控** | 可选，通过无线调试或 Root 操作已授权的 Android 设备，每个工具单独审批。默认关闭，不开启就不会执行。 |
-| **浏览器访问** | 内置 Web 服务提供 React 界面，同一台设备上的电脑浏览器可以直接访问。 |
-| **阅读与媒体** | 小说阅读器支持导入书源，支持影视搜索和聊天内播放；选定的模型具备能力时可生成图片和视频。 |
-| **网盘** | 可选的网盘集成，支持已配置服务的分享链接解析。 |
+| `arm64-v8a.apk` | 大多数 64 位 ARM 安卓手机和平板 |
+| `x86_64.apk` | x86_64 设备或模拟器 |
+| `universal.apk` | 随版本提供时，可在上述两种架构使用 |
+| `source.zip` | 同版本 APK 对应的完整源码 |
 
-## 下载安装
-
-从 [Releases](https://github.com/gegewu26-source/Onvyra-Releases/releases/latest) 下载安装包。
-
-| 文件 | 适用设备 |
-| --- | --- |
-| `Onvyra-<版本>-arm64-v8a.apk` | 大多数 Android 手机和平板（64 位 ARM） |
-| `Onvyra-<版本>-x86_64.apk` | x86_64 设备或模拟器 |
-| `Onvyra-<版本>-universal.apk` | 同时包含两种架构的单一安装包 |
-| `Onvyra-<版本>-source.zip` | 本版本对应的源码 |
-
-最低要求 **Android 8.0（API 26）**。请按设备架构选择安装包；universal 包通用但体积更大。
-
-签名证书一致时，新版本可直接覆盖安装旧版本。每个版本对应的源码和构建说明都放在同一个 Release 页面。
+覆盖升级要求包名和签名证书一致，且版本符合 Android 升级条件。应用内可检查签名更新清单，并按当前设备架构打开下载。
 
 ## 从源码构建
 
-准备 JDK 24、Android SDK Platform 37.2、NDK 29.0.14206865、CMake 3.22.1、Node.js 24 和 pnpm 12。
+使用 JDK 24、Android SDK Platform 37.2、NDK 29.0.14206865、CMake 3.22.1、Node.js 24 和 pnpm 12。通过 `ANDROID_HOME` 或本地 `local.properties` 指定 SDK。若 Git 检出缺少 Material Color Utilities，先执行 `git submodule update --init --recursive`。
 
-通过 `ANDROID_HOME` 或本机的 `local.properties` 指定 SDK 路径，然后在仓库根目录执行：
+先安装 Web 前端依赖，然后执行对应系统的构建命令。
 
-```bash
+```sh
 pnpm --dir web-ui install --frozen-lockfile
-./gradlew :app:assembleDebug          # Linux / macOS
-.\gradlew.bat :app:assembleDebug      # Windows
+./gradlew :app:assembleDebug
 ```
 
-调试 APK 位于 `app/build/outputs/apk/debug/`。调试构建使用本地调试签名，无需私有 Firebase 配置。正式签名构建见[本地构建配置](docs/local-configuration.md)。
+Windows 构建使用 `.\gradlew.bat :app:assembleDebug`。Debug APK 输出在 `app/build/outputs/apk/debug/`。正式签名、可选站点和更新清单见 [本地构建配置](docs/local-configuration.md)。
 
-## 目录结构
+| 目录 | 内容 |
+| --- | --- |
+| `app/`、`ui/` | Android 应用、界面和主要业务逻辑 |
+| `ai/`、`search/`、`speech/`、`mediagen/` | 模型、搜索、语音和媒体生成 |
+| `document/`、`highlight/`、`material3/` | 文档提取、代码高亮和颜色工具 |
+| `workspace/`、`android-control/`、`netdisk-download-engine/` | 工作区、手机操控和网盘传输 |
+| `web/`、`web-ui/` | 内嵌 Ktor 服务和 React 界面 |
+| `common/`、`oauth/` | 公共组件与 OAuth |
 
-```
-app/                     主应用：界面、ViewModel、核心逻辑
-ai/                      服务商抽象（OpenAI 兼容、Google、Anthropic 等）
-common/                  通用工具
-document/                PDF、DOCX、PPTX、EPUB 解析
-highlight/               代码高亮
-material3/               Material 颜色工具
-mediagen/                图片与视频生成
-netdisk-download-engine/ 网盘下载引擎
-oauth/                   OAuth 支持
-search/                  搜索服务
-speech/                  TTS 与 ASR
-ui/                      可复用 Compose 组件
-web/                     内置 Ktor 服务与前端静态资源
-web-ui/                  React 前端源码
-workspace/               沙箱文件与命令执行工作区
-android-control/         手机操控内核
-```
+## 许可证
 
-## 开源版与个人版
+Onvyra 按 **GNU Affero 通用公共许可证第 3 版（AGPL-3.0）** 分发。安装包与对应源码在同一个 GitHub Release 提供。修改版若支持网络远程交互，按许可证第 13 条向这些用户提供获取对应源码的方式。 [许可证全文](LICENSE)
 
-开源版的四个可选视频站点适配器默认不带地址。个人构建可通过 `ONVYRA_PRIVATE_VIDEO_ENDPOINTS` 读取本地 JSON 文件中的站点地址。校验、赞赏、社群和更新功能在两个版本中都保留。
+依赖及随包组件的许可证和署名保留在各自的公告中。 [应用公告](app/src/main/assets/licenses/NOTICE.txt) · [手机操控公告](android-control/NOTICE.md) · [技能公告](app/src/main/assets/builtin_skills/NOTICE.md) · [分析技能来源](app/src/main/assets/builtin_skills/NOTICE-Pentest-Skills.md) · [网盘公告](THIRD_PARTY_NETDISK_NOTICES.txt) · [视频组件公告](app/src/main/assets/video_extractor/NOTICE.txt) · [影视目录公告](app/src/main/assets/movie_catalog/NOTICE.txt)
 
-正式签名读取由 `ONVYRA_SIGNING_PROPERTIES` 指向的仓库外配置文件；密钥材料从不进入本仓库。
-
-## 更新机制
-
-每个版本都带有签名的更新清单。应用读取清单，用内置公钥校验签名，然后按当前设备的 ABI 提供对应安装包。每个资产的校验和随版本一同发布。
-
-## 许可证与来源
-
-Onvyra 基于 [RikkaHub](https://github.com/rikkahub/rikkahub)，采用 [GNU Affero 通用公共许可证第 3 版（AGPL-3.0）](LICENSE)分发。再分发修改版时，须按同样条款提供对应源码。如果修改版支持通过网络远程交互，第 13 条要求向这些用户提供获取对应源码的方式。
-
-第三方组件沿用各自的许可和署名。参见[应用声明](app/src/main/assets/licenses/NOTICE.txt)、[安卓控制声明](android-control/NOTICE.md)、[网盘相关声明](THIRD_PARTY_NETDISK_NOTICES.txt)及[视频提取组件声明](app/src/main/assets/video_extractor/NOTICE.txt)。
-
----
-
-<p align="center"><sub>维护者 <a href="https://github.com/gegewu26-source">gegewu26-source</a></sub></p>
+维护者 [gegewu26-source](https://github.com/gegewu26-source)。

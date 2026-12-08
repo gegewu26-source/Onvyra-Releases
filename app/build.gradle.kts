@@ -58,12 +58,11 @@ android {
         applicationId = "com.constx.onvyra"
         minSdk = 26
         targetSdk = 37
-        versionCode = 263
-        versionName = "2.7.2-reader.72"
+        versionCode = 266
+        versionName = "2.7.5"
 
         buildConfigField("String", "PRIVATE_VIDEO_ENDPOINTS_JSON", JsonOutput.toJson(privateVideoEndpoints.get()))
         buildConfigField("String", "PRIVATE_MEDIA_ASSET_SHA256", "\"${sha256Hex(file("src/main/assets/security/private_media_access.json").readBytes())}\"")
-        buildConfigField("String", "BUILTIN_MODE_ASSET_SHA256", "\"${sha256Hex(file("src/main/assets/mode_injections/wuzha.txt").readBytes())}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -140,13 +139,13 @@ android {
         }
         create("optimized") {
             initWith(getByName("release"))
-            // Onvyra has its own public app identity. Debug builds remain separate for QA.
-            signingConfig = signingConfigs.getByName("debug")
+            // Public optimized builds use the same protected identity as formal releases.
+            signingConfig = signingConfigs.getByName("release")
             isDebuggable = false
-            val testSigner = signingConfigs.getByName("debug")
-            val testPin = signingCertificatePin(testSigner.storeFile, testSigner.storePassword, testSigner.keyAlias, testSigner.storeType)
+            val releaseSigner = signingConfigs.getByName("release")
+            val releasePin = signingCertificatePin(releaseSigner.storeFile, releaseSigner.storePassword, releaseSigner.keyAlias, releaseSigner.storeType)
             buildConfigField("boolean", "APP_INTEGRITY_ENFORCED", "true")
-            buildConfigField("String", "TRUSTED_SIGNING_CERT_SHA256", "\"$testPin\"")
+            buildConfigField("String", "TRUSTED_SIGNING_CERT_SHA256", "\"$releasePin\"")
             matchingFallbacks += "release"
         }
     }
@@ -165,6 +164,8 @@ android {
         generateLocaleConfig = true
     }
     packaging {
+        // The embedded web server serves this URL from the byte-identical Android drawable.
+        resources.excludes += "static/favicon.webp"
         jniLibs {
             useLegacyPackaging = true
             pickFirsts += "lib/*/libtermux.so"
@@ -218,7 +219,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("release
     }
 }
 tasks.configureEach {
-    if (name == "preReleaseBuild") dependsOn(validateReleaseTrust)
+    if (name == "preReleaseBuild" || name == "preOptimizedBuild") dependsOn(validateReleaseTrust)
 }
 
 composeCompiler {

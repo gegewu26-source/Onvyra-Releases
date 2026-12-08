@@ -12,11 +12,15 @@ import androidx.core.content.FileProvider
 import com.constx.onvyra.data.netdisk.NetDiskException
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -24,7 +28,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-/** Publishes only verified completed engine files. No saved user file is ever overwritten or deleted. */
+/** Publishes verified downloads and deletes saved output only on an explicit completed-task action. */
 internal class NetDiskDownloadPublisher(context: Context) {
     private val app = context.applicationContext
     private val resolver = app.contentResolver
@@ -104,6 +108,54 @@ internal class NetDiskDownloadPublisher(context: Context) {
             if (value == providerUri(outputs.part)) runCatching { if (outputs.part.isFile) outputs.part.delete() }
         }
         Unit
+    }
+
+    suspend fun deleteCompleted(task: NetDiskDownloadTask) = withContext(Dispatchers.IO) {
+        val uri = Uri.parse(requireNotNull(task.outputUri))
+        if (task.destinationTreeUri != null) {
+            NetDiskDestinationStore.get(app).ensureAccess(task.destinationTreeUri)
+            if (!ownsTreeOutput(task, uri, requirePrefix = false))
+                throw IOException("无法确认此文件属于下载记录，记录已保留。")
+            if (!treeDocumentExists(uri)) return@withContext
+            val deleted = try {
+                DocumentsContract.deleteDocument(resolver, uri)
+            } catch (_: FileNotFoundException) {
+                !treeDocumentExists(uri)
+            }
+            if (!deleted && treeDocumentExists(uri))
+                throw IOException("无法删除本地文件，请检查目录权限后重试。")
+        } else if (Build.VERSION.SDK_INT >= 29) {
+            val segments = uri.pathSegments
+            if (uri.scheme != "content" || uri.authority != MediaStore.AUTHORITY ||
+                segments.size != 3 || segments[0] !in setOf(MediaStore.VOLUME_EXTERNAL_PRIMARY, MediaStore.VOLUME_EXTERNAL) ||
+                segments[1] != "downloads" || (segments[2].toLongOrNull() ?: 0L) <= 0L ||
+                uri.query != null || uri.fragment != null)
+                throw IOException("下载文件地址无效，记录已保留。")
+            val row = mediaRow(uri, requireQuery = true) ?: return@withContext
+            if (row.pending || !ownsPending(task, row))
+                throw IOException("文件位置或名称已改变，请到下载目录中确认；记录已保留。")
+            if (resolver.delete(uri, null, null) != 1 && mediaRow(uri, requireQuery = true) != null)
+                throw IOException("无法删除本地文件，请检查存储权限后重试。")
+        } else {
+            val output = legacyFiles(task).final
+            if (task.outputUri != providerUri(output))
+                throw IOException("下载文件地址无效，记录已保留。")
+            deleteNetDiskPublishedFile(output)
+        }
+    }
+
+    private fun treeDocumentExists(uri: Uri): Boolean {
+        val cursor = try {
+            resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null)
+        } catch (_: FileNotFoundException) {
+            return false
+        } ?: throw IOException("无法确认本地文件是否存在，记录已保留。")
+        return cursor.use {
+            if (!it.moveToFirst()) return@use false
+            if (it.getString(0) == DocumentsContract.Document.MIME_TYPE_DIR)
+                throw IOException("下载记录指向了文件夹，已停止删除。")
+            true
+        }
     }
 
     private suspend fun publishTree(task: NetDiskDownloadTask, file: File, expected: Long,
@@ -238,10 +290,12 @@ internal class NetDiskDownloadPublisher(context: Context) {
 
     private data class MediaRow(val name: String, val path: String, val pending: Boolean, val size: Long)
 
-    private fun mediaRow(uri: Uri): MediaRow? {
+    private fun mediaRow(uri: Uri, requireQuery: Boolean = false): MediaRow? {
         if (uri.scheme != "content" || uri.authority != MediaStore.AUTHORITY) return null
-        return resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE,
-            MediaStore.Downloads.RELATIVE_PATH, MediaStore.Downloads.IS_PENDING), null, null, null)?.use { cursor ->
+        val cursor = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE,
+            MediaStore.Downloads.RELATIVE_PATH, MediaStore.Downloads.IS_PENDING), null, null, null)
+            ?: return if (requireQuery) throw IOException("无法读取下载文件的信息，请稍后重试。") else null
+        return cursor.use { cursor ->
             if (!cursor.moveToFirst()) return@use null
             val name = cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)).orEmpty()
             val path = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Downloads.RELATIVE_PATH)).orEmpty()
@@ -313,4 +367,17 @@ private fun netDiskUtf8Prefix(value: String, maxBytes: Int): String {
 internal fun netDiskPublishSize(total: Long, actual: Long): Long {
     if (actual < 0L || total >= 0L && total != actual) throw IOException("下载缓存尚不完整，请重试。")
     return actual
+}
+
+/** Deletes one ordinary published file. A missing output makes a repeated deletion harmless. */
+internal fun deleteNetDiskPublishedFile(file: File) {
+    val path = file.toPath()
+    val attributes = try {
+        Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    } catch (_: NoSuchFileException) {
+        return
+    }
+    if (!attributes.isRegularFile || attributes.isSymbolicLink)
+        throw IOException("下载记录未指向普通文件，已停止删除。")
+    Files.deleteIfExists(path)
 }

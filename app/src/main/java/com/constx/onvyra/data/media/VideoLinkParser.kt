@@ -4,7 +4,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 enum class VideoPlatform(val displayName: String) {
-    BILIBILI("哔哩哔哩"), DOUYIN("抖音"), YOUTUBE("YouTube"), TIKTOK("TikTok"),
+    BILIBILI("哔哩哔哩"), DOUYIN("抖音"), XIAOHONGSHU("小红书"), YOUTUBE("YouTube"), TIKTOK("TikTok"),
     VIMEO("Vimeo"), DIRECT("视频"), OTHER("视频网页"),
 }
 
@@ -25,18 +25,46 @@ data class VideoPlaybackSource(
     val headers: Map<String, String> = emptyMap(),
     val mimeType: String? = null,
     val durationSeconds: Double? = null,
+    val aspectRatio: Float? = null,
+    val series: VideoSeries? = null,
 )
 
+data class VideoSeries(
+    val id: String,
+    val title: String? = null,
+    val currentEpisode: Int,
+    val episodes: List<VideoSeriesEpisode>,
+    val directoryUrl: String? = null,
+)
+
+data class VideoSeriesEpisode(val number: Int, val url: String, val title: String? = null)
+
+/** Do not jump a missing or unavailable episode during automatic playback. */
+internal fun VideoSeries.nextEpisode(): VideoSeriesEpisode? =
+    episodes.firstOrNull { it.number > currentEpisode && it.number - currentEpisode == 1 }
+
+internal fun VideoPlaybackSource.withSeriesEpisode(previous: VideoSeries, episode: Int): VideoPlaybackSource {
+    val refreshed = series?.takeIf { it.id == previous.id && it.currentEpisode == episode }
+    return copy(series = previous.copy(
+        title = refreshed?.title ?: previous.title,
+        currentEpisode = episode,
+        episodes = (previous.episodes + refreshed?.episodes.orEmpty()).associateBy { it.number }.values.sortedBy { it.number },
+    ))
+}
+
 private val videoUrl = Regex("https?://[^\\s<>\"'`，。！？；、【】《》「」『』]+", RegexOption.IGNORE_CASE)
+private val escapedLinkScheme = Regex("""(?i)\b(https?)\\:(?=//)""")
 private val biliId = Regex("BV[A-Za-z0-9]{10}")
 private val avId = Regex("av([0-9]{1,20})", RegexOption.IGNORE_CASE)
 private val numericId = Regex("[0-9]{1,32}")
 private val youtubeId = Regex("[A-Za-z0-9_-]{11}")
+private val xiaohongshuNoteId = Regex("[0-9a-f]{24}", RegexOption.IGNORE_CASE)
+private val xiaohongshuShareCode = Regex("[A-Za-z0-9_-]{6,32}")
 private val directExtensions = setOf("mp4", "m4v", "mov", "webm", "m3u8", "mpd")
 
 /** Recognize shared video links in prose/Markdown without treating code examples as previews. */
 fun extractVideoLinks(text: String): List<VideoLink> {
-    val visible = withoutCodeExamples(text)
+    val visible = escapedLinkScheme.replace(withoutCodeExamples(text)) { "${it.groupValues[1]}:" }
     val found = LinkedHashMap<String, VideoLink>()
     videoUrl.findAll(visible).forEach { match ->
         parseVideoLink(trimLinkPunctuation(match.value))?.let { link ->
@@ -56,6 +84,23 @@ fun parseVideoLink(url: String): VideoLink? {
     }
     val host = parsed.host
     val path = parsed.pathSegments.filter(String::isNotEmpty)
+    if (host in XIAOHONGSHU_NOTE_HOSTS) {
+        val noteId = when {
+            path.size == 2 && path[0] == "explore" -> path[1]
+            path.size == 3 && path.take(2) == listOf("discovery", "item") -> path[2]
+            path.size == 4 && path.take(2) == listOf("user", "profile") && xiaohongshuNoteId.matches(path[2]) -> path[3]
+            else -> null
+        }?.takeIf(xiaohongshuNoteId::matches) ?: return null
+        return VideoLink(normalized, VideoPlatform.XIAOHONGSHU, noteId)
+    }
+    if (host in XIAOHONGSHU_SHARE_HOSTS) {
+        val shareCode = when {
+            path.size == 1 -> path[0]
+            path.size == 2 && path[0] in setOf("a", "o", "m") -> path[1]
+            else -> null
+        }
+        return VideoLink(normalized, VideoPlatform.XIAOHONGSHU).takeIf { shareCode?.matches(xiaohongshuShareCode) == true }
+    }
     if (host.isDomain("bilibili.com")) {
         if (path.take(2) == listOf("bangumi", "play") &&
             path.getOrNull(2)?.matches(Regex("(?:ep|ss)[0-9]{1,20}")) == true) {
@@ -81,6 +126,7 @@ fun parseVideoLink(url: String): VideoLink? {
         return path.takeIf { it.isNotEmpty() }?.let { VideoLink(normalized, VideoPlatform.BILIBILI) }
     }
     if (host.isDomain("douyin.com") || host.isDomain("iesdouyin.com")) {
+        if (douyinPlayletId(parsed) != null) return VideoLink(normalized, VideoPlatform.DOUYIN)
         val videoIndex = path.indexOf("video")
         val id = parsed.queryParameter("modal_id")?.takeIf(numericId::matches)
             ?: parsed.queryParameter("vid")?.takeIf { host == "open.douyin.com" && numericId.matches(it) }
@@ -140,7 +186,22 @@ fun parseVideoLink(url: String): VideoLink? {
     return if (otherVideoPage) VideoLink(normalized, VideoPlatform.OTHER) else null
 }
 
+internal fun douyinPlayletId(url: HttpUrl): String? {
+    if (!url.isHttps || url.port != 443 ||
+        (url.host != "www.iesdouyin.com" && url.host != "www.douyin.com") ||
+        url.username.isNotEmpty() || url.password.isNotEmpty()
+    ) return null
+    val prefix = "/share/playlet/detail/"
+    if (!url.encodedPath.startsWith(prefix)) return null
+    return url.encodedPath.removePrefix(prefix).removeSuffix("/").takeIf(numericId::matches)
+}
+
 internal fun String.isDomain(domain: String): Boolean = this == domain || endsWith(".$domain")
+
+internal val XIAOHONGSHU_NOTE_HOSTS = setOf(
+    "www.xiaohongshu.com", "xiaohongshu.com", "m.xiaohongshu.com", "www.rednote.com", "rednote.com",
+)
+internal val XIAOHONGSHU_SHARE_HOSTS = setOf("xhslink.com", "www.xhslink.com", "xhslink.cn", "www.xhslink.cn")
 
 internal fun videoMimeType(url: String): String? = when (url.toHttpUrlOrNull()?.pathSegments?.lastOrNull()?.substringAfterLast('.', "")?.lowercase()) {
     "mp4", "m4v" -> "video/mp4"

@@ -2,6 +2,7 @@ package com.constx.onvyra.data.repository
 
 import kotlinx.coroutines.flow.Flow
 import com.constx.onvyra.data.db.dao.ManagedFileDAO
+import com.constx.onvyra.data.db.dao.ManagedFilePath
 import com.constx.onvyra.data.db.entity.ManagedFileEntity
 
 class FilesRepository(
@@ -15,6 +16,14 @@ class FilesRepository(
     suspend fun update(file: ManagedFileEntity) {
         dao.update(file)
     }
+
+    suspend fun listPaths(folder: String): List<ManagedFilePath> = dao.listPaths(folder)
+
+    suspend fun deleteUnchangedPath(folder: String, path: ManagedFilePath): Int =
+        dao.deleteUnchangedPath(folder, path.id, path.relativePath, path.updatedAt)
+
+    suspend fun insertMissing(files: List<ManagedFileEntity>): Int =
+        dao.insertMissing(files).count { it != -1L }
 
     suspend fun getById(id: Long): ManagedFileEntity? = dao.getById(id)
 

@@ -96,6 +96,14 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
         uuid(OCR_MODEL, Settings::ocrModelId) { copy(ocrModelId = it) },
         plain(OCR_PROMPT, Settings::ocrPrompt) { copy(ocrPrompt = it) },
         uuid(COMPRESS_MODEL, Settings::compressModelId) { copy(compressModelId = it) },
+        SettingsField(
+            AGENT_WORKER_MODEL, Settings::agentWorkerModelId, { copy(agentWorkerModelId = it) },
+            encode = { it?.toString() }, decode = { Uuid.parse(it) },
+        ),
+        SettingsField(
+            AGENT_SECOND_WORKER_MODEL, Settings::agentSecondWorkerModelId, { copy(agentSecondWorkerModelId = it) },
+            encode = { it?.toString() }, decode = { Uuid.parse(it) },
+        ),
         plain(COMPRESS_PROMPT, Settings::compressPrompt) { copy(compressPrompt = it) },
         plain(AUTO_COMPRESS_CONTEXT, Settings::autoCompressContext) { copy(autoCompressContext = it) },
         plain(AUTO_COMPRESS_CONTEXT_TOKEN_THRESHOLD, Settings::autoCompressContextTokenThreshold) { copy(autoCompressContextTokenThreshold = it) },

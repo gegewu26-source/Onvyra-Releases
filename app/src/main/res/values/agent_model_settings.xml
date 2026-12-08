@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setting_model_page_agent_model">Subagent model %1$d</string>
+    <string name="setting_model_page_agent_follow_chat">Follow current chat model</string>
+</resources>

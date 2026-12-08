@@ -16,6 +16,8 @@ class NetDiskToolsTest {
         val opened = mutableListOf<Pair<String, String>>()
         val resolved = mutableListOf<String>()
         val downloads = mutableListOf<NetDiskDownload>()
+        val saved = mutableListOf<String>()
+        var transferRequired = false
         var openFailure: Exception? = null
         val coordinator = NetDiskChatCoordinator(
             open = { text, password ->
@@ -25,22 +27,28 @@ class NetDiskToolsTest {
                     token = "private-provider-token")
             },
             list = { _, _, _ -> NetDiskListing(listOf(NetDiskFile("private-provider-file-id", "test.txt", size = 4))) },
-            resolve = { _, file ->
+            resolve = { session, file ->
                 resolved += file.id
+                if (transferRequired && session.extra["allow_transfer"] != JsonPrimitive(true))
+                    throw NetDiskException("transfer_required", "必须先转存")
                 NetDiskDownload("https://cdn.example.test/test.txt?signature=private-signature", file.name,
                     headers = mapOf("Authorization" to "private-authorization"))
             },
             enqueue = { link -> downloads += link; "download-${downloads.size}" },
             tasks = { emptyList() },
             destinationLabel = { "Download/Onvyra/网盘" },
+            save = { _, file ->
+                saved += file.id
+                NetDiskSave(false)
+            },
         )
         fun tools(owner: String = "conversation-a") = createNetDiskTools(coordinator, owner).associateBy(Tool::name)
     }
 
     @Test
-    fun `all three builtins are created without opening a share or starting a download`() {
+    fun `all builtins are created without opening a share or starting a download`() {
         val fixture = Fixture()
-        assertEquals(setOf(NETDISK_PARSE_TOOL, NETDISK_DOWNLOAD_TOOL, NETDISK_STATUS_TOOL), fixture.tools().keys)
+        assertEquals(setOf(NETDISK_PARSE_TOOL, NETDISK_SAVE_TOOL, NETDISK_DOWNLOAD_TOOL, NETDISK_STATUS_TOOL), fixture.tools().keys)
         assertTrue(fixture.opened.isEmpty())
         assertTrue(fixture.downloads.isEmpty())
     }
@@ -86,12 +94,31 @@ class NetDiskToolsTest {
     }
 
     @Test
-    fun `only an explicit boolean transfer opt in declares additional approval`() {
-        val download = Fixture().tools().getValue(NETDISK_DOWNLOAD_TOOL)
-        assertFalse(download.needsApproval(buildJsonObject {}))
-        assertFalse(download.needsApproval(buildJsonObject { put("allow_transfer", false) }))
-        assertFalse(download.needsApproval(buildJsonObject { put("allow_transfer", "true") }))
-        assertTrue(download.needsApproval(buildJsonObject { put("allow_transfer", true) }))
+    fun `save command reaches only the cloud save callback`() = runBlocking {
+        val fixture = Fixture()
+        val result = fixture.tools().getValue(NETDISK_SAVE_TOOL).payload(buildJsonObject {
+            put("share_text", "https://www.123pan.com/s/example")
+        })
+        assertEquals("saved", result.getValue("status").jsonPrimitive.content)
+        assertEquals(listOf("private-provider-file-id"), fixture.saved)
+        assertTrue(fixture.resolved.isEmpty())
+        assertTrue(fixture.downloads.isEmpty())
+    }
+
+    @Test
+    fun `download automatically allows required transfer except when explicitly disabled`() = runBlocking {
+        val fixture = Fixture().also { it.transferRequired = true }
+        val tool = fixture.tools().getValue(NETDISK_DOWNLOAD_TOOL)
+        val disabled = tool.payload(buildJsonObject {
+            put("share_text", "https://www.123pan.com/s/example")
+            put("allow_transfer", false)
+        })
+        assertEquals("transfer_required", disabled.getValue("error_code").jsonPrimitive.content)
+        assertTrue(fixture.downloads.isEmpty())
+        val enabled = tool.payload(buildJsonObject { put("share_text", "https://www.123pan.com/s/example") })
+        assertEquals("submitted", enabled.getValue("status").jsonPrimitive.content)
+        assertEquals(1, fixture.downloads.size)
+        assertEquals(3, fixture.resolved.size)
     }
 
     @Test
@@ -101,7 +128,7 @@ class NetDiskToolsTest {
         val prompt = parse.systemPrompt(model, emptyList())
         assertTrue(prompt.contains("call netdisk_download directly"))
         assertTrue(prompt.contains("all files and subfolders"))
-        assertTrue(prompt.contains("must not start a download"))
+        assertTrue(prompt.contains("Saving only must not start a local download"))
         assertTrue(prompt.contains("queued/submitted task is not a completed download"))
         assertTrue(prompt.contains("Never ask for account passwords or cookies"))
         assertEquals("", parse.systemPrompt(model.copy(abilities = emptyList()), emptyList()))

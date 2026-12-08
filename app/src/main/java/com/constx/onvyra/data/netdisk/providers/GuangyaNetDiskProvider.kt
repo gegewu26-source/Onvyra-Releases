@@ -12,14 +12,27 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
-class GuangyaNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
+class GuangyaNetDiskProvider(
+    private val http: NetDiskHttp,
+    transferReceipts: NetDiskTransferReceipts? = null,
+) : NetDiskProvider {
     override val platform = NetDiskPlatform.GUANGYA
     private val deviceId = UUID.randomUUID().toString().replace("-", "")
-    private data class Saved(val folder: String, var submitted: Boolean = false, var target: String = "", var task: String = "")
-    private val savedFiles = LinkedHashMap<String, Saved>()
-    private val transferLock = Mutex()
+    @Serializable
+    private data class Saved(
+        val folderName: String,
+        val folder: String = "",
+        val creatingFolder: Boolean = false,
+        val submitted: Boolean = false,
+        val target: String = "",
+        val task: String = "",
+    )
+    private val savedFiles = transferReceipts?.cache(platform, Saved.serializer())
+        ?: NetDiskTransferCache(null, Saved.serializer())
+    private val transferLock = transferReceipts?.mutex(platform) ?: Mutex()
 
     override suspend fun open(share: NetDiskShare, credential: String): NetDiskSession {
         require(share.platform == platform)
@@ -49,66 +62,107 @@ class GuangyaNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
         if (file.isDirectory) throw NetDiskException("directory", "请先打开文件夹，再选择文件。")
         val response = rawPost("get_share_download_url", buildJsonObject { put("fileId", file.id); put("accessToken", session.token) })
         val json = response.json()
-        if (json.gyText("code") != "207") return download(check(response), file)
+        if (response.status !in 200..299 || json.gyText("code") != "207") return download(check(response), file)
         val auth = GuangyaProtocol.credential(credential)
         if (auth.first.isBlank()) throw NetDiskException("auth_required", "该光鸭分享未开放匿名下载，请先登录光鸭云盘。")
-        if (session.extra["allow_transfer"]?.jsonPrimitive?.booleanOrNull != true)
-            throw NetDiskException("transfer_required", "此光鸭分享需要转存到你账号中新建的 Onvyra 临时目录后取链；文件会保留并占用空间。")
-        return withTimeout(45_000) { transferLock.withLock {
-            val key = XunleiProtocol.digest(auth.first) + ":" + session.share.shareId + ":" + file.id
-            var state = savedFiles[key]
-            if (state == null) {
-                val folder = post("file/create_dir", buildJsonObject {
-                    put("parentId", ""); put("dirName", "Onvyra临时转存_${UUID.randomUUID()}"); put("failIfNameExist", true)
-                }, auth).let { it.gyText("fileId").ifBlank { it.gyText("id") } }
-                if (folder.isBlank()) throw NetDiskException("transfer_failed", "光鸭没有确认创建转存目录。")
-                state = Saved(folder)
-                savedFiles[key] = state
-                while (savedFiles.size > 64) savedFiles.remove(savedFiles.keys.first())
-            }
-            val saved = requireNotNull(state)
-            if (!saved.submitted) {
-                // A lost response is ambiguous; retries check the same new folder rather than copying again.
-                saved.submitted = true
-                val restored = post("restore_share", buildJsonObject {
-                    put("accessToken", session.token); put("fileIds", JsonArray(listOf(JsonPrimitive(file.id))))
-                    put("parentId", saved.folder)
-                }, auth, onRejected = { saved.submitted = false })
-                saved.task = restored.gyText("taskId")
-            }
-            if (saved.task.isNotBlank()) {
-                for (attempt in 0 until 12) {
-                    val status = post("get_task_status", buildJsonObject { put("taskId", saved.task) }, auth)
-                    val detail = status["detail"] as? JsonObject
-                    if (status.gyLong("status") == 2L) {
-                        if (detail != null && detail.gyLong("code") != 0L)
-                            throw NetDiskException("transfer_failed", detail.gyText("msg").ifBlank { "光鸭未能完成转存，临时目录已保留。" })
-                        saved.task = ""
-                        break
+        return withTimeout(45_000) {
+            transferLock.withLock {
+                val key = transferKey(session, file, auth.first)
+                val target = savedFiles[key]?.target?.takeIf(String::isNotBlank) ?: run {
+                    if ((session.extra["allow_transfer"] as? JsonPrimitive)?.booleanOrNull != true) {
+                        throw NetDiskException("transfer_required", "此光鸭分享需要转存到你账号中新建的 Onvyra 临时目录后取链；文件会保留并占用空间。")
                     }
-                    if (status.gyLong("status") == 3L)
-                        throw NetDiskException("transfer_failed", "光鸭未能完成转存，临时目录已保留。")
-                    delay(750)
+                    saveFile(session, file, auth, key)
                 }
-                if (saved.task.isNotBlank()) throw NetDiskException("transfer_pending", "光鸭转存仍在处理中，重试会检查同一临时目录。")
+                download(post("get_res_download_url", buildJsonObject { put("fileId", target) }, auth), file)
+                    .copy(note = "已转存到你网盘的新建 Onvyra 临时目录，文件已保留，请按需自行管理。")
             }
-            if (saved.target.isBlank()) {
-                for (attempt in 0 until 12) {
-                    val listing = post("file/get_file_list", buildJsonObject {
-                        put("parentId", saved.folder); put("pageSize", 100); put("orderBy", 0); put("sortType", 0); put("page", 0)
-                    }, auth)
-                    val candidates = GuangyaProtocol.array(listing).orEmpty().mapNotNull { (it as? JsonObject)?.let(GuangyaProtocol::file) }
-                        .filter { !it.isDirectory && it.name == file.name && (file.size <= 0 || it.size <= 0 || it.size == file.size) }
-                    if (candidates.size > 1) throw NetDiskException("ambiguous_transfer", "光鸭转存目录有多个同名文件，无法确认下载目标，请在官网检查。")
-                    candidates.singleOrNull()?.let { saved.target = it.id }
-                    if (saved.target.isNotBlank()) break
-                    delay(750)
+        }
+    }
+
+    override suspend fun save(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskSave {
+        if (file.isDirectory) throw NetDiskException("directory", "请先打开文件夹，再选择文件。")
+        val auth = GuangyaProtocol.credential(credential)
+        if (auth.first.isBlank()) throw NetDiskException("auth_required", "请先登录光鸭云盘，再转存分享文件。")
+        return withTimeout(45_000) {
+            transferLock.withLock {
+                val key = transferKey(session, file, auth.first)
+                if (savedFiles[key]?.target?.isNotBlank() == true) {
+                    NetDiskSave(alreadySaved = true)
+                } else {
+                    saveFile(session, file, auth, key)
+                    NetDiskSave(alreadySaved = false)
                 }
             }
-            if (saved.target.isBlank()) throw NetDiskException("transfer_pending", "光鸭尚未确认转存文件；目录已保留，重试不会再次复制。")
-            download(post("get_res_download_url", buildJsonObject { put("fileId", saved.target) }, auth), file)
-                .copy(note = "已转存到你网盘的新建 Onvyra 临时目录，文件已保留，请按需自行管理。")
-        } }
+        }
+    }
+
+    private fun transferKey(session: NetDiskSession, file: NetDiskFile, access: String): String =
+        XunleiProtocol.digest(access) + ":" + session.share.shareId + ":" + file.id
+
+    // Call with transferLock held so a lost reply is reconciled in the same folder.
+    private suspend fun saveFile(session: NetDiskSession, file: NetDiskFile, auth: Pair<String, String>, key: String): String {
+        var saved = savedFiles[key] ?: Saved(folderName = "Onvyra临时转存_${UUID.randomUUID()}")
+        if (saved.folder.isBlank()) saved = prepareTransferFolder(saved, auth, key)
+        if (!saved.submitted) {
+            // A lost response is ambiguous; retries check the same new folder rather than copying again.
+            saved = saved.copy(submitted = true).also { savedFiles[key] = it }
+            val restored = post("restore_share", buildJsonObject {
+                put("accessToken", session.token); put("fileIds", JsonArray(listOf(JsonPrimitive(file.id))))
+                put("parentId", saved.folder)
+            }, auth, onRejected = { savedFiles[key] = saved.copy(submitted = false) })
+            saved = saved.copy(task = restored.gyText("taskId")).also { savedFiles[key] = it }
+        }
+        if (saved.task.isNotBlank()) {
+            for (attempt in 0 until 12) {
+                val status = post("get_task_status", buildJsonObject { put("taskId", saved.task) }, auth)
+                val detail = status["detail"] as? JsonObject
+                if (status.gyLong("status") == 2L) {
+                    if (detail != null && detail.gyLong("code") != 0L)
+                        throw NetDiskException("transfer_failed", detail.gyText("msg").ifBlank { "光鸭未能完成转存，临时目录已保留。" })
+                    saved = saved.copy(task = "").also { savedFiles[key] = it }
+                    break
+                }
+                if (status.gyLong("status") == 3L)
+                    throw NetDiskException("transfer_failed", "光鸭未能完成转存，临时目录已保留。")
+                delay(750)
+            }
+            if (saved.task.isNotBlank()) throw NetDiskException("transfer_pending", "光鸭转存仍在处理中，重试会检查同一临时目录。")
+        }
+        if (saved.target.isBlank()) {
+            for (attempt in 0 until 12) {
+                val candidates = personalFiles(saved.folder, auth)
+                    .filter { !it.isDirectory && it.name == file.name && (file.size <= 0 || it.size <= 0 || it.size == file.size) }
+                if (candidates.size > 1) throw NetDiskException("ambiguous_transfer", "光鸭转存目录有多个同名文件，无法确认下载目标，请在官网检查。")
+                candidates.singleOrNull()?.let {
+                    savedFiles[key] = saved.copy(target = it.id)
+                    return it.id
+                }
+                delay(750)
+            }
+        }
+        if (saved.target.isBlank()) throw NetDiskException("transfer_pending", "光鸭尚未确认转存文件；目录已保留，重试不会再次复制。")
+        return saved.target
+    }
+
+    private suspend fun prepareTransferFolder(saved: Saved, auth: Pair<String, String>, key: String): Saved {
+        val folder = if (saved.creatingFolder) {
+            personalFiles("", auth).filter { it.isDirectory && it.name == saved.folderName }.singleOrNull()?.id.orEmpty()
+        } else {
+            savedFiles[key] = saved.copy(creatingFolder = true)
+            post("file/create_dir", buildJsonObject {
+                put("parentId", ""); put("dirName", saved.folderName); put("failIfNameExist", true)
+            }, auth, onRejected = { savedFiles[key] = saved }).let { it.gyText("fileId").ifBlank { it.gyText("id") } }
+        }
+        if (folder.isBlank()) throw NetDiskException("transfer_unconfirmed", "光鸭尚未确认创建转存目录，请在网盘中核对结果。")
+        return saved.copy(folder = folder, creatingFolder = false).also { savedFiles[key] = it }
+    }
+
+    private suspend fun personalFiles(parent: String, auth: Pair<String, String>): List<NetDiskFile> {
+        val response = post("file/get_file_list", buildJsonObject {
+            put("parentId", parent); put("pageSize", 100); put("orderBy", 0); put("sortType", 0); put("page", 0)
+        }, auth)
+        return GuangyaProtocol.array(response).orEmpty().mapNotNull { (it as? JsonObject)?.let(GuangyaProtocol::file) }
     }
 
     private fun download(json: JsonObject, file: NetDiskFile): NetDiskDownload {

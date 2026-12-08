@@ -1,6 +1,10 @@
 package com.constx.onvyra.data.schedule
 
 import android.content.Context
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.ProviderSetting
 import com.constx.onvyra.AppScope
 import com.constx.onvyra.data.datastore.Settings
@@ -33,16 +37,38 @@ class ScheduledTaskRepository(
         tasks.value.filter { it.enabled && it.nextRunAtMillis != null }.forEach { scheduler.enqueue(it) }
     }
 
+    /** Persist before scheduling; an interrupted/retried creation never resets an existing task. */
+    suspend fun create(task: ScheduledTask, sourceConversation: Conversation? = null): ScheduledTask {
+        val settings = settingsStore.awaitLoaded()
+        return createAndScheduleTask(store, scheduler, task.id) {
+            require(task.title.isNotBlank()) { "请输入任务名称" }
+            require(task.prompt.isNotBlank()) { "请输入提示词" }
+            val next = nextScheduledTaskTime(task, System.currentTimeMillis())
+            require(next != null || !task.enabled) { "执行时间已过，请重新选择时间" }
+            snapshotScheduledTask(task, settings, sourceConversation).copy(
+                title = task.title.trim(),
+                prompt = task.prompt.trim(),
+                revision = 1,
+                nextRunAtMillis = if (task.enabled) next else null,
+                lastStatus = ScheduledTaskStatus.IDLE,
+                lastMessage = "",
+                lastRunToken = null,
+                lastScheduledAtMillis = null,
+            )
+        }
+    }
+
     suspend fun save(task: ScheduledTask) {
         require(task.title.isNotBlank()) { "请输入任务名称" }
         require(task.prompt.isNotBlank()) { "请输入提示词" }
         val now = System.currentTimeMillis()
         val next = nextScheduledTaskTime(task, now)
         require(next != null || !task.enabled) { "执行时间已过，请重新选择时间" }
-        val snapshot = snapshotScheduledTask(task, settingsStore.awaitLoaded())
+        val settings = settingsStore.awaitLoaded()
         val saved = store.update { current ->
             val previous = current.firstOrNull { it.id == task.id }
             check(previous == null || previous.revision == task.revision) { "任务已更新，请关闭编辑窗口后重试" }
+            val snapshot = snapshotScheduledTask(task, settings, scheduledTaskEditSource(task, previous, settings))
             val updated = snapshot.copy(
                 title = task.title.trim(),
                 prompt = task.prompt.trim(),
@@ -108,10 +134,19 @@ class ScheduledTaskRepository(
 internal fun scheduledFingerprint(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
-internal fun snapshotScheduledTask(task: ScheduledTask, settings: Settings): ScheduledTask {
+internal fun snapshotScheduledTask(
+    task: ScheduledTask,
+    settings: Settings,
+    sourceConversation: Conversation? = null,
+): ScheduledTask {
     val assistantId = Uuid.parse(task.assistantId)
     val assistant = settings.getAssistantById(assistantId) ?: error("选定助手已删除")
-    val model = settings.findModelById(assistant.chatModelId ?: settings.chatModelId) ?: error("请先给助手配置聊天模型")
+    require(sourceConversation == null || sourceConversation.assistantId == assistantId) { "任务助手与当前会话不一致" }
+    val config = sourceConversation?.let { source ->
+        source.config ?: source.bindConfig(settings).config
+    } ?: Conversation.ofId(Uuid.random(), assistantId).bindConfig(settings).config
+    val model = settings.findModelById(config?.chatModelId ?: assistant.chatModelId ?: settings.chatModelId)
+        ?: error("请先给助手配置有效的聊天模型")
     val owner = model.findProvider(settings.providers, checkOverwrite = false) ?: error("模型提供商已删除")
     val provider = model.findProvider(settings.providers) ?: error("模型提供商已删除")
     check(owner.enabled && provider.enabled) { "模型提供商已停用" }
@@ -121,8 +156,45 @@ internal fun snapshotScheduledTask(task: ScheduledTask, settings: Settings): Sch
         modelPublicId = model.modelId,
         modelFingerprint = scheduledFingerprint(JsonInstant.encodeToString(model)),
         providerFingerprint = scheduledFingerprint(JsonInstant.encodeToString<ProviderSetting>(provider.copyProvider(models = emptyList()))),
-        conversationConfig = Conversation.ofId(Uuid.random(), assistantId).bindConfig(settings).config,
+        conversationConfig = config?.copy(chatModelId = model.id),
     )
+}
+
+/** Editing title/time keeps the chosen chat capabilities; changing assistant intentionally rebinds defaults. */
+internal fun scheduledTaskEditSource(task: ScheduledTask, previous: ScheduledTask?, settings: Settings): Conversation? {
+    if (previous == null || previous.assistantId != task.assistantId || previous.conversationConfig == null) return null
+    // Explicitly saving an edit can repair a deleted model using the same existing chat rebind behavior.
+    return Conversation.ofId(Uuid.random(), Uuid.parse(task.assistantId))
+        .copy(config = previous.conversationConfig).bindConfig(settings)
+}
+
+/** Lazy construction keeps completed/edited tasks intact even when the original creation is retried. */
+internal fun createScheduledTaskIfAbsent(
+    current: List<ScheduledTask>,
+    id: String,
+    create: () -> ScheduledTask,
+): Pair<List<ScheduledTask>, ScheduledTask> {
+    val existing = current.firstOrNull { it.id == id }
+    if (existing != null) return current to existing
+    val task = create()
+    require(task.id == id) { "任务编号不一致" }
+    return (current + task) to task
+}
+
+/** Once the local commit begins, leaving the page cannot strand a saved task before WorkManager receives it. */
+internal suspend fun createAndScheduleTask(
+    store: ScheduledTaskStore,
+    scheduler: ScheduledTaskScheduler,
+    id: String,
+    create: () -> ScheduledTask,
+): ScheduledTask {
+    currentCoroutineContext().ensureActive()
+    return withContext(NonCancellable) {
+        val saved = store.update { current -> createScheduledTaskIfAbsent(current, id, create) }
+        // KEEP reconciles a previous scheduling failure without cancelling an already running task.
+        scheduler.enqueue(saved)
+        saved
+    }
 }
 
 internal fun requireScheduledTaskConfiguration(task: ScheduledTask, settings: Settings) {

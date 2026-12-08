@@ -14,13 +14,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
-class Pan115NetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
+class Pan115NetDiskProvider(
+    private val http: NetDiskHttp,
+    transferReceipts: NetDiskTransferReceipts? = null,
+) : NetDiskProvider {
     override val platform = NetDiskPlatform.PAN115
-    private val saved = mutableMapOf<String, Saved115File>()
-    private val transferLock = Mutex()
+    private val saved = transferReceipts?.cache(platform, Saved115File.serializer())
+        ?: NetDiskTransferCache(null, Saved115File.serializer())
+    private val transferLock = transferReceipts?.mutex(platform) ?: Mutex()
     private val clientAgent = "Mozilla/5.0 115Browser/36.0.1"
 
     private fun headers(share: NetDiskShare?, credential: String, client: Boolean = false): Map<String, String> = mapOf(
@@ -68,14 +73,20 @@ class Pan115NetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
             try { return directDownload(session, file, credential, app) }
             catch (e: CancellationException) { throw e }
             catch (e: NetDiskException) {
-                if (e.reason in setOf("network", "rate_limited", "password_required", "share_expired", "auth_required", "verification_required")) throw e
+                if (e.reason !in setOf("client_limit", "transfer_required")) throw e
                 last = e
             }
         }
         if (credential.isBlank()) throw NetDiskException("auth_required", "115 未向游客提供此文件的下载地址，请先登录。${last?.message.orEmpty()}".take(260))
-        if (!session.extra.ndFlag("allow_transfer")) throw NetDiskException("transfer_required",
-            "115 分享接口未提供此文件的直接下载地址。继续会在本人网盘新建 Onvyra 临时目录并转存此文件；文件保留占用空间，不会自动删除。")
-        return transferLock.withLock { transferredDownload(session, file, credential) }
+        return transferLock.withLock {
+            val key = transferKey(session, file, credential)
+            val entry = saved[key]?.takeIf { it.pickCode.isNotBlank() } ?: run {
+                if (!session.extra.ndFlag("allow_transfer")) throw NetDiskException("transfer_required",
+                    "115 分享接口未提供直接下载地址，需要先转存到已登录的网盘。")
+                saveFile(session, file, credential, key)
+            }
+            transferredDownload(entry, file, credential)
+        }
     }
 
     private suspend fun directDownload(session: NetDiskSession, file: NetDiskFile, credential: String, app: Boolean): NetDiskDownload {
@@ -89,9 +100,20 @@ class Pan115NetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
         return downloadResult(data, response, file, null)
     }
 
-    private suspend fun transferredDownload(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskDownload {
-        val key = MessageDigest.getInstance("SHA-256").digest("$credential\u0000${session.share.shareId}\u0000${file.id}".toByteArray())
+    override suspend fun save(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskSave =
+        transferLock.withLock {
+            if (credential.isBlank()) throw NetDiskException("auth_required", "请先登录 115 网盘。")
+            val key = transferKey(session, file, credential)
+            val alreadySaved = saved[key]?.pickCode?.isNotBlank() == true
+            if (!alreadySaved) saveFile(session, file, credential, key)
+            NetDiskSave(alreadySaved)
+        }
+
+    private fun transferKey(session: NetDiskSession, file: NetDiskFile, credential: String): String =
+        MessageDigest.getInstance("SHA-256").digest("$credential\u0000${session.share.shareId}\u0000${file.id}".toByteArray())
             .joinToString("") { "%02x".format(it) }
+
+    private suspend fun saveFile(session: NetDiskSession, file: NetDiskFile, credential: String, key: String): Saved115File {
         var item = saved[key] ?: run {
             val name = "Onvyra临时转存-${UUID.randomUUID()}"
             val response = http.postForm("https://webapi.115.com/files/add", mapOf("pid" to "0", "cname" to name), headers(null, credential))
@@ -123,8 +145,12 @@ class Pan115NetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
         if (pickCode.isBlank()) throw NetDiskException("transfer_pending", "115 已接收转存请求，文件尚未出现在 ${item.directoryName}。请稍后重试，不会重复转存。")
         item = item.copy(pickCode = pickCode)
         saved[key] = item
+        return item
+    }
+
+    private suspend fun transferredDownload(item: Saved115File, file: NetDiskFile, credential: String): NetDiskDownload {
         val requestKey = NetDisk115Crypto.newKey()
-        val encoded = NetDisk115Crypto.encode(buildJsonObject { put("pickcode", pickCode) }.toString(), requestKey)
+        val encoded = NetDisk115Crypto.encode(buildJsonObject { put("pickcode", item.pickCode) }.toString(), requestKey)
         val response = http.postForm("https://proapi.115.com/app/chrome/downurl?t=${System.currentTimeMillis() / 1000}",
             mapOf("data" to encoded), headers(null, credential, client = true))
         val result = pan115Result(response, "获取 115 转存文件下载地址失败")
@@ -164,6 +190,7 @@ class Pan115NetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
     }
 }
 
+@Serializable
 private data class Saved115File(val directoryId: String, val directoryName: String, val received: Boolean, val pickCode: String)
 
 internal fun pan115ShareFile(value: JsonObject): NetDiskFile {
@@ -185,6 +212,7 @@ internal fun pan115Result(response: NetDiskResponse, fallback: String): JsonObje
         code in setOf(50029L, 50028L) -> "client_limit"
         code in setOf(4100001L, 4100002L, 4100004L) || response.status == 404 -> "share_expired"
         response.status == 403 -> "verification_required"
+        response.status in 200..299 && ndMessage(root, "").contains("转存后下载") -> "transfer_required"
         else -> "provider_error"
     }
     val text = root.ndText("error").ifBlank { ndMessage(root, fallback) }.take(180)

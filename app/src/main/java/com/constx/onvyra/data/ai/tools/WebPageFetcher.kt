@@ -277,13 +277,18 @@ internal class PublicWebNetwork(client: OkHttpClient) {
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    suspend fun read(url: String, renderResource: Boolean = false): RawWebPage {
+    suspend fun read(
+        url: String,
+        renderResource: Boolean = false,
+        allowedUrl: (HttpUrl) -> Boolean = { true },
+    ): RawWebPage {
         var target = validateWebUrl(url)
         val visited = mutableSetOf<HttpUrl>()
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
         var redirects = 0
         while (true) {
             currentCoroutineContext().ensureActive()
+            if (!allowedUrl(target)) throw IOException("The webpage redirected outside the supported addresses.")
             com.constx.onvyra.security.PrivateMediaAccess.requireAllowed(url = target.toString())
             check(visited.add(target)) { "The page redirects in a loop." }
             val remaining = deadline - System.nanoTime()

@@ -17,6 +17,8 @@ import kotlinx.datetime.LocalDateTime
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import com.constx.onvyra.data.model.ChatAgentRun
+import com.constx.onvyra.data.model.ChatAgentRunStatus
 import com.constx.onvyra.data.model.Conversation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +30,64 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ConversationSessionTest {
+    @Test
+    fun `a text frame reuses history and keeps the selected branch and its live translation`() = runBlocking {
+        val first = UIMessage.user("older")
+        val checkpoint = UIMessage.user("summary").copy(isContextCheckpoint = true)
+        val alt = partialReply()
+        val live = UIMessage.assistant("partial").copy(translation = "translated", isTranslating = true)
+        val id = Uuid.random()
+        val original = Conversation.ofId(id).updateCurrentMessages(listOf(first, checkpoint, alt))
+            .updateCurrentMessages(listOf(first, checkpoint, live)).copy(isPinned = true)
+        val session = ConversationSession(id, original, this, {})
+        val reply = live.copy(parts = listOf(UIMessagePart.Text("longer reply")), translation = null, isTranslating = false)
+        assertTrue(session.tryUpdateStreamingText(listOf(first, checkpoint, reply)))
+        val updated = session.state.value
+        assertSame(original.messageNodes[0], updated.messageNodes[0])
+        assertSame(original.messageNodes[1], updated.messageNodes[1])
+        assertTrue(updated.isPinned)
+        assertSame(alt, updated.messageNodes.last().messages.first())
+        assertEquals(1, updated.messageNodes.last().selectIndex)
+        assertEquals("translated", updated.currentMessages.last().translation)
+        assertTrue(updated.currentMessages.last().isTranslating)
+        assertEquals("longer reply", updated.currentMessages.last().toText())
+    }
+
+    @Test
+    fun `same id edits attachments and questions fall back to full reconciliation`() = runBlocking {
+        val user = UIMessage.user("before")
+        val reply = UIMessage.assistant("partial")
+        val id = Uuid.random()
+        val original = Conversation.ofId(id).updateCurrentMessages(listOf(user, reply))
+        val session = ConversationSession(id, original, this, {})
+        assertFalse(session.tryUpdateStreamingText(listOf(user.copy(parts = listOf(UIMessagePart.Text("edited"))), reply)))
+        assertFalse(session.tryUpdateStreamingText(listOf(user, reply.copy(parts = listOf(
+            UIMessagePart.Tool(toolCallId = "q", toolName = "ask_user", input = "{}"),
+        )))))
+        val attachment = reply.copy(parts = listOf(UIMessagePart.Image("file:///old.png")))
+        val withAttachment = original.updateCurrentMessages(listOf(user, attachment))
+        session.updateConversation(withAttachment)
+        assertFalse(session.tryUpdateStreamingText(listOf(user, reply)))
+        assertSame(withAttachment, session.state.value)
+    }
+
+    @Test
+    fun `snapshot merge preserves trailing nodes and updates an unselected matching candidate in place`() {
+        val user = UIMessage.user("question")
+        val first = partialReply()
+        val other = partialReply()
+        val tail = UIMessage.user("next")
+        val built = Conversation.ofId(Uuid.random()).updateCurrentMessages(listOf(user, first, tail))
+            .updateCurrentMessages(listOf(user, other))
+        val changed = first.copy(parts = listOf(UIMessagePart.Text("updated alternative")))
+        val result = built.updateCurrentMessages(listOf(user, changed))
+        assertSame(built.messageNodes[0], result.messageNodes[0])
+        assertSame(built.messageNodes[2], result.messageNodes[2])
+        assertSame(other, result.messageNodes[1].currentMessage)
+        assertSame(changed, result.messageNodes[1].messages.first())
+        assertSame(result, result.updateCurrentMessages(listOf(user, changed)))
+    }
+
     @Test
     fun `metadata edits survive reopening and final generation save`() = runBlocking {
         val id = Uuid.random()
@@ -458,6 +518,32 @@ class ConversationSessionTest {
             assertEquals(listOf<Throwable?>(null), completions)
         } finally {
             session.cleanup()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `child progress stays through the final reply and clears when the turn finishes`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val id = Uuid.random()
+        val session = ConversationSession(id, Conversation.ofId(id), scope, {})
+        val finishReply = CompletableDeferred<Unit>()
+        val run = ChatAgentRun(Uuid.random(), ChatAgentRunStatus.COMPLETED)
+        try {
+            val generation = scope.launch(start = CoroutineStart.LAZY) { finishReply.await() }
+            session.agentRun.value = run
+            session.setJob(generation)
+            assertEquals(run, session.agentRun.value)
+
+            finishReply.complete(Unit)
+            generation.join()
+            assertNull(session.agentRun.value)
+            assertNull(session.getJob())
+
+            val ordinaryReply = scope.launch(start = CoroutineStart.LAZY) { awaitCancellation() }
+            session.setJob(ordinaryReply)
+            assertNull(session.agentRun.value)
+        } finally {
             scope.cancel()
         }
     }

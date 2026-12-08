@@ -46,7 +46,6 @@ internal object AppIntegrity {
                     signers?.map { it.toByteArray() }.orEmpty())) return false
             val assets = listOf(
                 "security/private_media_access.json" to BuildConfig.PRIVATE_MEDIA_ASSET_SHA256,
-                "mode_injections/wuzha.txt" to BuildConfig.BUILTIN_MODE_ASSET_SHA256,
             )
             assets.all { (path, digest) ->
                 val bytes = context.assets.open(path).use { it.readBytes() }

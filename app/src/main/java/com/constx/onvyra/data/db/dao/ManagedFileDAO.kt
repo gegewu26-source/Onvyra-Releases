@@ -8,10 +8,21 @@ import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import com.constx.onvyra.data.db.entity.ManagedFileEntity
 
+data class ManagedFilePath(val id: Long, val relativePath: String, val updatedAt: Long)
+
 @Dao
 interface ManagedFileDAO {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(file: ManagedFileEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissing(files: List<ManagedFileEntity>): List<Long>
+
+    @Query("SELECT id, relative_path AS relativePath, updated_at AS updatedAt FROM managed_files WHERE folder = :folder")
+    suspend fun listPaths(folder: String): List<ManagedFilePath>
+
+    @Query("DELETE FROM managed_files WHERE id = :id AND relative_path = :path AND folder = :folder AND updated_at = :updatedAt")
+    suspend fun deleteUnchangedPath(folder: String, id: Long, path: String, updatedAt: Long): Int
 
     @Update
     suspend fun update(file: ManagedFileEntity)

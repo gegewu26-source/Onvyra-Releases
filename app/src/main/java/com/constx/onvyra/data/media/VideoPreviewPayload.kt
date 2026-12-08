@@ -37,6 +37,7 @@ internal fun parseVideoPreviewPayload(text: String): VideoPreviewPayload? = runC
     if (episode < 1) return null
     val movieTitle = field("catalog_title")?.take(200)
     val movieYear = (root["year"] as? JsonPrimitive)?.intOrNull?.takeIf { it in 1..9999 }
+    // Retain the original link for saved cards, including those produced before direct playback.
     VideoPreviewPayload(url.toString(), field("title")?.take(512), id, sourceId, itemId, episode,
         field("catalog_line")?.take(128), movieTitle, movieYear,
         field("requested_content_type")?.let { MovieContentType.fromWire(it) } ?: MovieContentType.GENERAL_VIDEO)

@@ -29,3 +29,9 @@ Unfilled aliases are ignored. Fill only the host roles required by your configur
 
 - `ONVYRA_SIGNING_PROPERTIES` refers to a local signing configuration file. Build release packages using your own signing key outside the checkout. Never commit the keystore, passwords, or verification signing private key.
 - `VITE_ONVYRA_SOURCE_URL` overrides the web UI's source link when publishing a modified build from a different source repository.
+
+## GitHub update channel / GitHub 更新渠道
+
+APK downloads are hosted on the [GitHub Releases page](https://github.com/gegewu26-source/Onvyra-Releases/releases). In-app version checks read the signed envelope at `onvyra-updates/latest.json` on the repository's `main` branch. Package URLs in the envelope must be GitHub release assets from this repository, under `/gegewu26-source/Onvyra-Releases/releases/download/<tag>/<apk-name>.apk`. The existing signing key remains offline.
+
+应用内的版本检查读取仓库 `main` 分支下的 `onvyra-updates/latest.json`，沿用现有签名验证。每次更新的 APK 地址填写同一仓库对应版本的发布附件地址。

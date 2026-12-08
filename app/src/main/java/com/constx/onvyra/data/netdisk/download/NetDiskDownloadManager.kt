@@ -88,13 +88,13 @@ class NetDiskDownloadManager private constructor(context: Context) {
         mutableConnections.value = value
     }
 
-    suspend fun enqueue(link: NetDiskDownload, expectedDestinationKey: String? = null): String {
+    suspend fun enqueue(link: NetDiskDownload, expectedDestinationKey: String? = null): String = withContext(Dispatchers.IO) {
         ready.await()
         val destination = NetDiskDestinationStore.get(app).current.value
         if (expectedDestinationKey != null &&
             expectedDestinationKey != (destination.treeUri ?: "default_download_directory"))
             throw NetDiskException("directory_changed", "下载目录已变更，请重新提交下载。")
-        withContext(Dispatchers.IO) { NetDiskDestinationStore.get(app).ensureAccess(destination.treeUri) }
+        NetDiskDestinationStore.get(app).ensureAccess(destination.treeUri)
         val parsed = link.url.toHttpUrlOrNull()
         require(parsed != null && parsed.username.isBlank() && parsed.password.isBlank()) { "下载地址无效，请重新解析。" }
         require(link.headers.size <= 64 && link.headers.all { (key, value) -> key.isNotBlank() && key.none(Char::isISOControl) &&
@@ -102,34 +102,50 @@ class NetDiskDownloadManager private constructor(context: Context) {
         if (destination.treeUri == null && Build.VERSION.SDK_INT <= 28 && app.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
             throw NetDiskException("storage_permission", "请先允许保存文件到下载目录。")
         val name = netDiskPublishedFileName(link.fileName, "display").removePrefix("display_")
-        var createdNew = false
-        val id = synchronized(lock) {
-            entries.values.firstOrNull { it.url == link.url && it.task.fileName == name && it.task.status in ACTIVE &&
-                it.task.destinationTreeUri == destination.treeUri }?.task?.id
-                ?: run {
-                    if (entries.size >= MAX_RECORDS) throw NetDiskException("download_history_full", "下载记录已达上限，请移除已结束的任务记录。")
-                    val key = UUID.randomUUID().toString()
-                    entries[key] = StoredNetDiskDownload(NetDiskDownloadTask(key, name, link.mimeType,
-                        connectionLimit = mutableConnections.value, destinationTreeUri = destination.treeUri,
-                        destinationLabel = destination.label), link.url, link.headers.toMap())
-                    createdNew = true
-                    publishLocked()
-                    key
-                }
-        }
-        if (!createdNew && serviceAttached && jobs.containsKey(id)) return id
-        try { persistNow() }
-        catch (_: Exception) {
-            synchronized(lock) { if (createdNew) entries.remove(id); publishLocked() }
-            throw NetDiskException("download_store_failed", "无法保存下载任务，请检查手机存储空间。")
+        val id = storageMutex.withLock {
+            val records = synchronized(lock) { entries.values.toList() }
+            val existing = records.firstOrNull { it.url == link.url && it.task.fileName == name &&
+                it.task.status in ACTIVE && it.task.destinationTreeUri == destination.treeUri }
+            if (existing != null && serviceAttached && jobs.containsKey(existing.task.id)) return@withContext existing.task.id
+            val record = existing ?: run {
+                if (records.size >= MAX_RECORDS) throw NetDiskException("download_history_full", "下载记录已达上限，请移除已结束的任务记录。")
+                StoredNetDiskDownload(NetDiskDownloadTask(UUID.randomUUID().toString(), name, link.mimeType,
+                    connectionLimit = mutableConnections.value, destinationTreeUri = destination.treeUri,
+                    destinationLabel = destination.label), link.url, link.headers.toMap())
+            }
+            try {
+                store.write(if (existing == null) records + record else records)
+            } catch (_: Exception) {
+                throw NetDiskException("download_store_failed", "无法保存下载任务，请检查手机存储空间。")
+            }
+            // An attached service can claim any visible queued entry immediately.
+            if (existing == null) synchronized(lock) {
+                entries[record.task.id] = record
+                publishLocked()
+            }
+            mutableStorageError.value = null
+            record.task.id
         }
         if (!NetDiskDownloadService.start(app)) {
-            mutate(id) { it.copy(task = it.task.copy(status = NetDiskDownloadStatus.FAILED,
-                errorMessage = "系统未允许启动后台下载，请保持应用在前台后重试。")) }
-            persistNow()
+            val denied = synchronized(lock) {
+                val current = entries[id]
+                if (current == null || current.task.status != NetDiskDownloadStatus.QUEUED || serviceAttached) false
+                else {
+                    entries[id] = current.copy(task = current.task.copy(status = NetDiskDownloadStatus.FAILED,
+                        errorMessage = "系统未允许启动后台下载，请保持应用在前台后重试。"))
+                    publishLocked()
+                    true
+                }
+            }
+            if (!denied) {
+                // A live service can take the durable task, or a newer control action already superseded it.
+                pump()
+                return@withContext id
+            }
+            withContext(NonCancellable) { persistNow() }
             throw NetDiskException("download_service_unavailable", "系统未允许启动后台下载，请保持应用在前台后重试。")
         }
-        return id
+        id
     }
 
     fun pause(id: String) = control(id) {
@@ -176,6 +192,25 @@ class NetDiskDownloadManager private constructor(context: Context) {
         deleteWork(id)
         synchronized(lock) { entries.remove(id); publishLocked() }
         persistNow()
+    }
+
+    fun delete(id: String) = control(id) {
+        val current = synchronized(lock) { entries[id]?.task } ?: return@control
+        if (current.status != NetDiskDownloadStatus.COMPLETED) return@control
+        jobs[id]?.join()
+        val task = synchronized(lock) { entries[id]?.task } ?: return@control
+        withContext(NonCancellable) {
+            deleteCompletedNetDiskDownload(task, publisher::deleteCompleted) {
+                deleteWork(id)
+                storageMutex.withLock {
+                    // Keep the visible record if its removal cannot be saved, so a retry remains possible.
+                    store.write(synchronized(lock) { entries.values.filterNot { it.task.id == id } })
+                    synchronized(lock) { entries.remove(id); publishLocked() }
+                    mutableStorageError.value = null
+                }
+                writes.trySend(Unit)
+            }
+        }
     }
 
     fun open(id: String) {
@@ -254,7 +289,12 @@ class NetDiskDownloadManager private constructor(context: Context) {
             for (entry in entries.values.toList()) {
                 if (jobs.size >= 2) break
                 if (entry.task.status != NetDiskDownloadStatus.QUEUED || jobs.containsKey(entry.task.id)) continue
-                val next = entry.copy(generation = entry.generation + 1, task = entry.task.copy(status = NetDiskDownloadStatus.PROBING))
+                val next = entry.copy(generation = entry.generation + 1, task = entry.task.copy(
+                    status = NetDiskDownloadStatus.PROBING,
+                    connectionLimit = mutableConnections.value,
+                    peakActiveConnections = 0,
+                    lastHttpStatus = null,
+                ))
                 entries[entry.task.id] = next
                 val job = scope.launch(start = CoroutineStart.LAZY) { run(next) }
                 jobs[entry.task.id] = job
@@ -277,7 +317,9 @@ class NetDiskDownloadManager private constructor(context: Context) {
                 directory, record.task.fileName, record.task.connectionLimit)) { progress ->
                 update { it.copy(status = NetDiskDownloadStatus.DOWNLOADING, downloadedBytes = progress.downloadedBytes,
                     totalBytes = progress.totalBytes, speedBytesPerSecond = progress.bytesPerSecond,
-                    activeConnections = progress.activeConnections, mode = progress.mode) }
+                    activeConnections = progress.activeConnections, mode = progress.mode,
+                    peakActiveConnections = progress.peakActiveConnections,
+                    lastHttpStatus = progress.lastHttpStatus) }
             }
             currentCoroutineContext().ensureActive()
             check(completed.canonicalPath.startsWith(directory.canonicalPath + File.separator) && completed.isFile)
@@ -359,4 +401,16 @@ internal fun safeDownloadError(error: Throwable): String {
             .replace(Regex("(?i)(Bearer\\s+|(?:Cookie|Authorization)[=: ]+)[^\\r\\n]+"), "[登录信息]")
             .take(240).ifBlank { "下载失败，已保留可用断点，请稍后重试。" }
     }
+}
+
+/** The record is removed only after the completed output was deleted or confirmed missing. */
+internal suspend fun deleteCompletedNetDiskDownload(
+    task: NetDiskDownloadTask,
+    deleteOutput: suspend (NetDiskDownloadTask) -> Unit,
+    removeRecord: suspend () -> Unit,
+) {
+    if (task.status != NetDiskDownloadStatus.COMPLETED || task.publicationPending || task.outputUri.isNullOrBlank())
+        throw java.io.IOException("文件尚未保存完成，下载记录已保留。")
+    deleteOutput(task)
+    removeRecord()
 }

@@ -313,6 +313,7 @@ fun ModelListSheet(
     state: ModelListState,
     onOpenProviderSettings: ((Uuid) -> Unit)? = null,
     onClear: (() -> Unit)? = null,
+    clearLabel: String = "不使用",
     onSelect: (Model) -> Unit,
 ) {
     if (!state.visible) return
@@ -367,8 +368,11 @@ fun ModelListSheet(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (onClear != null && state.modelId != null) {
-                TextButton(onClick = { onClear(); dismiss() }, modifier = Modifier.fillMaxWidth()) {
-                    Text("不使用")
+                TextButton(
+                    onClick = { onClear(); dismiss() },
+                    modifier = Modifier.fillMaxWidth().testTag("model_list_clear"),
+                ) {
+                    Text(clearLabel)
                 }
             }
             ModelList(

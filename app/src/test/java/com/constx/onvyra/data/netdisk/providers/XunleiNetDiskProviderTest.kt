@@ -41,7 +41,7 @@ class XunleiNetDiskProviderTest {
         assertEquals("https://dl.xunlei.com/a.txt?sign=fixture", provider.resolve(session, file, "").url)
     }
 
-    @Test fun restoringRequiresExplicitConsentAndRetriesReuseTheSameNewFolderWithoutDeletingAnything() = runBlocking {
+    @Test fun explicitSaveDoesNotFetchADownloadLinkAndLaterDownloadReusesTheSavedFile() = runBlocking {
         var creates = 0; var restores = 0; var details = 0
         val provider = XunleiNetDiskProvider(NetDiskHttp(client { request ->
             assertNotEquals("DELETE", request.method)
@@ -77,14 +77,47 @@ class XunleiNetDiskProviderTest {
         assertReason("auth_required") { provider.resolve(session, file, "") }
         assertReason("transfer_required") { provider.resolve(session, file, auth) }
         assertEquals(0, creates); assertEquals(0, restores)
-        val consent = session.copy(extra = JsonObject(session.extra + ("allow_transfer" to JsonPrimitive(true))))
-        repeat(2) { assertEquals("https://dl.xunlei.com/a.txt?sign=fixture", provider.resolve(consent, file, auth).url) }
+        assertFalse(provider.save(session, file, auth).alreadySaved)
+        assertTrue(provider.save(session, file, auth).alreadySaved)
+        assertEquals(0, details)
+        assertReason("transfer_required") { provider.resolve(session, file, "different-account-token") }
+        repeat(2) { assertEquals("https://dl.xunlei.com/a.txt?sign=fixture", provider.resolve(session, file, auth).url) }
         assertEquals(1, creates); assertEquals(1, restores); assertEquals(2, details)
     }
 
     @Test fun passwordStatusWithAnEmptyArrayDoesNotMeanTheDirectoryIsEmpty() = runBlocking {
         val provider = XunleiNetDiskProvider(NetDiskHttp(client { ResponseData("""{"share_status":"PASS_CODE_NEED","files":[]}""") }))
         assertReason("password_required") { provider.open(share, "") }
+    }
+
+    @Test fun uncertainFolderCreationIsReconciledBeforeSaving() = runBlocking {
+        var created = 0
+        var restored = 0
+        var folderName = ""
+        val provider = XunleiNetDiskProvider(NetDiskHttp(client { request ->
+            when (request.url.encodedPath) {
+                "/drive/v1/files" -> if (request.method == "POST") {
+                    created++
+                    folderName = body(request).getValue("name").jsonPrimitive.content
+                    ResponseData("""{"error":"temporary_server_error"}""", 503)
+                } else {
+                    assertEquals("", request.url.queryParameter("parent_id"))
+                    ResponseData("""{"files":[{"id":"folder-id","name":"$folderName","kind":"drive#folder"}]}""")
+                }
+                "/drive/v1/share/restore" -> {
+                    restored++
+                    assertEquals("folder-id", body(request).getValue("parent_id").jsonPrimitive.content)
+                    ResponseData("""{"file_id":"copied"}""")
+                }
+                else -> error("Unexpected request")
+            }
+        }))
+        val session = NetDiskSession(share, token = "share-token")
+        val file = NetDiskFile("original", "a.txt", size = 3)
+        assertReason("provider_error") { provider.save(session, file, auth) }
+        assertFalse(provider.save(session, file, auth).alreadySaved)
+        assertEquals(1, created)
+        assertEquals(1, restored)
     }
 
     @Test fun aStaleImportedCaptchaGetsOneLocalRefreshBoundToItsLoginDevice() = runBlocking {

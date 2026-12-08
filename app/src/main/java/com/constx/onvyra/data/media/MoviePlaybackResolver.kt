@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.lastOrNull
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.transform
@@ -74,49 +75,71 @@ internal class MoviePlaybackResolver(
             return detailed?.takeIf { it.year == year && isEligibleCatalogWork(it, contentType) &&
                 isMatchingCatalogSearchResult(title, it) }
         }
-        // An explicit edition can resolve as soon as it arrives. Without a requested year,
-        // only the preferred catalog's exact title with one fully known year gets the fast path;
-        // unknown or conflicting editions still require the normal ambiguity checks.
-        val early = catalog.searchReportUpdates(title, year, sourceIds).transform { lookup ->
-            latest = lookup
-            val matches = matchingItems(lookup.items, title, contentType)
-            val preferred = matches.filter { it.sourceId == "wsyzy" && isMatchingMovieTitle(title, it.title) }
-            val preferredYears = preferred.mapNotNull { it.year }.distinct()
-            if (year == null && preferredYears.size > 1) throw MovieTitleAmbiguousException()
-            val candidates = when {
-                year != null -> matches
-                preferred.isNotEmpty() && preferred.all { it.year != null } && preferredYears.size == 1 -> preferred
-                else -> emptyList()
+        suspend fun probe(candidate: MovieCatalogItem, report: MovieCatalogSearchReport): MoviePlaybackSelection? {
+            return try {
+                val item = confirmedEdition(candidate) ?: return null
+                resolveItem(item, episode, contentType = contentType).copy(searchReport = report)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // An unavailable line does not block independent providers.
+                null
             }
-            for (candidate in candidates) {
-                if (!tried.add(candidate.sourceId to candidate.id)) continue
-                try {
-                    val item = confirmedEdition(candidate) ?: continue
-                    emit(resolveItem(item, episode, contentType = contentType).copy(searchReport = lookup.report,
-                        contentTypeVerified = verifiesMovieContentType(contentType, item.category.orEmpty())))
+        }
+
+        fun probeCatalogs(
+            updates: Flow<MovieCatalogSearchResult>,
+            candidates: (MovieCatalogSearchResult) -> List<MovieCatalogItem>,
+        ): Flow<MoviePlaybackSelection> = channelFlow {
+            val probes = Semaphore(3)
+            updates.collect { lookup ->
+                for (candidate in candidates(lookup)) {
+                    if (!tried.add(candidate.sourceId to candidate.id)) continue
+                    launch {
+                        probes.withPermit {
+                            probe(candidate, lookup.report)?.let { send(it) }
+                        }
+                    }
                 }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { /* Later independently responding catalogs can still succeed. */ }
             }
-        }.firstOrNull()
+        }
+
+        val updates = catalog.searchReportUpdates(title, year, sourceIds)
+        val early = if (year != null) {
+            // Verify compatible editions without blocking the delivery of other catalog updates.
+            probeCatalogs(updates) { lookup ->
+                latest = lookup
+                matchingItems(lookup.items, title, contentType)
+            }.firstOrNull()
+        } else {
+            // Without an explicit year, preserve the preferred catalog's narrow early path.
+            // Unknown or conflicting editions still require the normal ambiguity checks.
+            updates.transform { lookup ->
+                latest = lookup
+                val preferred = matchingItems(lookup.items, title, contentType)
+                    .filter { it.sourceId == "wsyzy" && isMatchingMovieTitle(title, it.title) }
+                val preferredYears = preferred.mapNotNull { it.year }.distinct()
+                if (preferredYears.size > 1) throw MovieTitleAmbiguousException()
+                if (preferredYears.size == 1 && preferred.all { it.year != null }) {
+                    for (candidate in preferred) {
+                        if (!tried.add(candidate.sourceId to candidate.id)) continue
+                        probe(candidate, lookup.report)?.let { emit(it) }
+                    }
+                }
+            }.firstOrNull()
+        }
         if (early != null) return@bounded early
-        val lookup = latest ?: catalog.searchWithReport(title, year, sourceIds)
+        val lookup = checkNotNull(latest)
         if (lookup.report.successfulSources == 0) throw MovieCatalogSearchException(lookup.report)
         val matches = matchingItems(lookup.items, title, contentType)
-        val strictMatches = matches.filter { isMatchingMovieTitle(title, it.title) }
         if (matches.isEmpty()) throw MovieCatalogNoMatchException(lookup.report)
-        if (year == null && strictMatches.isNotEmpty() && strictMatches.mapNotNull { it.year }.distinct().size > 1) {
+        val (strictMatches, aliases) = matches.partition { isMatchingMovieTitle(title, it.title) }
+        if (year == null && strictMatches.mapNotNull { it.year }.distinct().size > 1) {
             throw MovieTitleAmbiguousException()
         }
-        for (candidate in matches) {
-            if (!tried.add(candidate.sourceId to candidate.id)) continue
-            try {
-                val item = confirmedEdition(candidate) ?: continue
-                return@bounded resolveItem(item, episode, contentType = contentType).copy(searchReport = lookup.report,
-                    contentTypeVerified = verifiesMovieContentType(contentType, item.category.orEmpty()))
-            }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { /* Try an independent source/line, not the same failed address. */ }
+        for (candidates in listOf(strictMatches, aliases)) {
+            val selected = probeCatalogs(flowOf(lookup)) { candidates }.firstOrNull()
+            if (selected != null) return@bounded selected
         }
         throw MovieCatalogPlaybackException(lookup.report)
     }

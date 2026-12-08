@@ -3,6 +3,8 @@
  * and contributors. Source: CYQawa/YunX commit
  * cc9afe24c9409b239c361263b976f7aad77d1d9e, Pan123Api.kt / Pan123Constants.kt.
  * GNU AGPL-3.0-or-later; see the project's LICENSE.
+ * Account copy and task response fields checked against YunGet Pan123Api.kt,
+ * commit 845932c48a04e5092bc6795e4dcb0fd67d202f10.
  */
 package com.constx.onvyra.data.netdisk.providers
 
@@ -15,13 +17,23 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
 import java.util.zip.CRC32
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-class Pan123NetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
+class Pan123NetDiskProvider(
+    private val http: NetDiskHttp,
+    transferReceipts: NetDiskTransferReceipts? = null,
+) : NetDiskProvider {
     override val platform = NetDiskPlatform.PAN123
     private val deviceId = UUID.randomUUID().toString().replace("-", "")
+    private val saved = transferReceipts?.cache(platform, Pan123SavedFile.serializer())
+        ?: NetDiskTransferCache(null, Pan123SavedFile.serializer())
+    private val transferLock = transferReceipts?.mutex(platform) ?: Mutex()
 
     override suspend fun open(share: NetDiskShare, credential: String): NetDiskSession {
         require(share.platform == platform)
@@ -56,6 +68,24 @@ class Pan123NetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
 
     override suspend fun resolve(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskDownload {
         if (file.isDirectory) throw NetDiskException("is_directory", "请先打开文件夹，再选择文件。")
+        return try {
+            directDownload(session, file, credential)
+        } catch (error: NetDiskException) {
+            if (error.reason != "transfer_required") throw error
+            if (credential.isBlank()) throw NetDiskException("auth_required", "请先登录 123 云盘。")
+            val authorization = ndBearer(credential)
+            val key = transferKey(session, file, authorization)
+            val entry = transferLock.withLock {
+                saved[key]?.takeIf { it.fileId.isNotBlank() } ?: run {
+                    if (!session.extra.ndFlag("allow_transfer")) throw error
+                    saveFile(session, file, authorization, key)
+                }
+            }
+            ownFileDownload(file, entry, authorization)
+        }
+    }
+
+    private suspend fun directDownload(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskDownload {
         val path = "/b/api/share/download/info"
         val (authKey, authValue) = pan123Signature(path)
         val headers = linkedMapOf("User-Agent" to NetDiskHttp.WEB_USER_AGENT, "platform" to "android",
@@ -68,6 +98,12 @@ class Pan123NetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
             put("S3KeyFlag", file.extra.ndText("s3_key_flag")); put("Size", file.size)
             put("Etag", file.extra.ndText("etag"))
         }, headers)
+        val result = response.json()
+        val code = result.ndLong("code", -1)
+        if (response.status in 200..299 && code !in setOf(0L, 200L, 5112L) &&
+            ndMessage(result, "").contains("转存后下载")) {
+            throw NetDiskException("transfer_required", "123 云盘要求先转存此文件。")
+        }
         val root = pan123Result(response, "获取 123 下载地址失败")
         val data = root.ndObject("data") ?: throw NetDiskException("invalid_response", "123 云盘未返回下载信息。")
         val raw = data.ndText("DownloadURL").ifBlank { data.ndText("downloadURL") }.ifBlank { data.ndText("downloadUrl") }
@@ -76,6 +112,89 @@ class Pan123NetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
         return NetDiskDownload(direct, file.name, file.mimeType,
             mapOf("Referer" to "https://yun.123pan.cn/", "User-Agent" to "Dart/3.12 (dart:io)"),
             "链接具有时效；网盘可能要求登录或受流量限制。")
+    }
+
+    override suspend fun save(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskSave =
+        transferLock.withLock {
+            if (credential.isBlank()) throw NetDiskException("auth_required", "请先登录 123 云盘。")
+            val authorization = ndBearer(credential)
+            val key = transferKey(session, file, authorization)
+            val alreadySaved = saved[key]?.fileId?.isNotBlank() == true
+            if (!alreadySaved) saveFile(session, file, authorization, key)
+            NetDiskSave(alreadySaved)
+        }
+
+    private fun transferKey(session: NetDiskSession, file: NetDiskFile, authorization: String) =
+        "$authorization\u0000${session.share.shareId}\u0000${file.id}"
+
+    private fun accountHeaders(authorization: String) = mapOf(
+        "Authorization" to authorization, "LoginUuid" to deviceId, "platform" to "web",
+        "Cookie" to "", "User-Agent" to "Dart/3.12 (dart:io)",
+    )
+
+    private suspend fun saveFile(
+        session: NetDiskSession, file: NetDiskFile, authorization: String, key: String,
+    ): Pan123SavedFile {
+        val marker = file.extra.ndText("s3_key_flag")
+        val shareNumber = marker.substringBefore('-').takeIf { it.matches(Regex("[0-9]{1,20}")) }
+            ?: throw NetDiskException("invalid_file", "123 分享未提供有效的转存编号。")
+        val fileId = file.id.toLongOrNull()?.takeIf { it > 0 }
+            ?: throw NetDiskException("invalid_file", "123 分享未提供有效的文件编号。")
+        val endpoint = "https://$shareNumber.mshare.123pan.cn/b/api/restful/goapi/v1/file/copy/save"
+        val headers = accountHeaders(authorization)
+        var entry = saved[key]
+        if (entry == null) {
+            // A lost submission response is ambiguous. Leave the receipt and never automatically copy again.
+            saved[key] = Pan123SavedFile()
+            val response = http.postJson(endpoint, buildJsonObject {
+                put("shareKey", session.share.shareId)
+                put("sharePwd", session.share.password)
+                put("currentLevel", 1)
+                put("superAdmin", JsonNull)
+                put("fileList", buildJsonArray {
+                    add(buildJsonObject {
+                        put("fileID", fileId); put("fileId", fileId); put("fileName", file.name)
+                        put("size", file.size); put("type", 0); put("etag", file.extra.ndText("etag"))
+                        put("parentFileID", 0); put("parentFileId", 0); put("driveID", 0); put("driveId", 0)
+                        put("s3keyFlag", marker); put("S3KeyFlag", marker)
+                        put("StorageNode", file.extra.ndText("storage_node"))
+                    })
+                })
+            }, headers)
+            val data = pan123Result(response, "123 云盘转存失败").ndObject("data")
+            entry = Pan123SavedFile(taskId = data?.ndLong("taskID") ?: 0)
+            saved[key] = entry
+        }
+        if (entry.taskId <= 0) throw NetDiskException("transfer_unconfirmed", "123 云盘尚未确认转存提交，请在网盘中核对结果。")
+        repeat(4) { attempt ->
+            if (attempt > 0) delay(750)
+            val response = http.get("$endpoint/get?taskID=${entry.taskId}", headers)
+            val data = pan123Result(response, "查询 123 转存任务失败").ndObject("data")
+            val completedId = data?.let { it.ndText("newFileId").ifBlank { it.ndText("FileId") }.ifBlank { it.ndText("fileId") } }
+                ?.takeIf { it.toLongOrNull()?.let { id -> id > 0 } == true }
+            if (completedId != null) return entry.copy(fileId = completedId).also { saved[key] = it }
+            if (data?.ndText("state")?.lowercase() in setOf("failed", "error")) {
+                throw NetDiskException("transfer_failed", "123 云盘返回转存失败。")
+            }
+        }
+        throw NetDiskException("transfer_pending", "123 云盘还在转存，稍后将继续查询原任务。")
+    }
+
+    private suspend fun ownFileDownload(file: NetDiskFile, entry: Pan123SavedFile, authorization: String): NetDiskDownload {
+        val path = "/api/file/download_info"
+        val (authKey, authValue) = pan123Signature(path)
+        val response = http.postJson("https://yun.123pan.cn$path", buildJsonObject {
+            put("driveId", 0); put("fileId", entry.fileId.toLong()); put("fileName", file.name)
+            put("type", 0); put("size", file.size); put("s3keyFlag", file.extra.ndText("s3_key_flag"))
+            put("etag", file.extra.ndText("etag"))
+        }, accountHeaders(authorization) + mapOf(
+            "app-version" to "3", "auth-key" to authKey, "auth-value" to authValue,
+            "Origin" to "https://yun.123pan.cn", "Referer" to "https://yun.123pan.cn/",
+        ))
+        val data = pan123Result(response, "获取 123 转存文件下载地址失败").ndObject("data")
+            ?: throw NetDiskException("invalid_response", "123 未返回转存文件的下载信息。")
+        val url = pan123DecodeDownloadUrl(data.ndText("DownloadUrl").ifBlank { data.ndText("DownloadURL") }.ifBlank { data.ndText("downloadUrl") })
+        return NetDiskDownload(url, file.name, file.mimeType, mapOf("Referer" to "https://yun.123pan.cn/"))
     }
 
     private fun pageCursor(cursor: String?): Pair<Int, String> {
@@ -87,6 +206,9 @@ class Pan123NetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
         return page to cursor.substring(index + 1)
     }
 }
+
+@Serializable
+private data class Pan123SavedFile(val taskId: Long = 0, val fileId: String = "")
 
 internal fun ndBearer(credential: String): String = "Bearer " + credential.trim().replace(Regex("(?i)^Bearer\\s+"), "")
 
@@ -109,6 +231,7 @@ internal fun pan123Listing(data: JsonObject, page: Int): NetDiskListing {
         NetDiskFile(id, file.ndText("FileName").ifBlank { "未命名文件" }, file.ndLong("Type") == 1L,
             file.ndLong("Size"), extra = buildJsonObject {
                 put("s3_key_flag", file.ndText("S3KeyFlag")); put("etag", file.ndText("Etag"))
+                put("storage_node", file.ndText("StorageNode"))
             })
     }
     val next = data.ndText("Next", "-1")

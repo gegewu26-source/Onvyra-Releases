@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_command_agent_panel_title">Subagent activity</string>
+    <string name="chat_command_agent_preparing">Preparing delegation…</string>
+    <string name="chat_command_agent_counts">%1$d running · %2$d queued · %3$d of %4$d finished</string>
+    <string name="chat_command_agent_no_workers">No subtasks were delegated</string>
+    <string name="chat_command_agent_stage_planning">Planning</string>
+    <string name="chat_command_agent_stage_delegated">Delegated tasks</string>
+    <string name="chat_command_agent_stage_synthesis">Combining findings</string>
+    <string name="chat_command_agent_assignment">Assignment: %1$s</string>
+    <string name="chat_command_agent_collapse">Collapse details</string>
+    <string name="chat_command_agent_expand">Expand details</string>
+    <string name="chat_command_agent_assignments">Assignments</string>
+    <string name="chat_command_agent_more_workers">+%1$d more</string>
+    <string name="chat_command_agent_hide_workers">Show less</string>
+    <string name="chat_command_agent_activity">Activity</string>
+    <string name="chat_command_agent_tools_read">Reads %1$d</string>
+    <string name="chat_command_agent_tools_executed">Actions %1$d</string>
+    <string name="chat_command_agent_tools_count">Tool calls %1$d</string>
+    <string name="chat_command_agent_approval_waiting">Waiting for approval</string>
+    <string name="chat_command_agent_hosted_search">Provider web search</string>
+    <string name="chat_command_agent_hosted_read">Provider page read</string>
+    <string name="chat_command_agent_web_read">Read webpage</string>
+    <string name="chat_command_agent_parent">Parent agent</string>
+    <string name="chat_command_agent_worker_task">Assignment</string>
+    <string name="chat_command_agent_worker_result">Result</string>
+    <string name="chat_command_agent_worker_error">Failure details</string>
+</resources>

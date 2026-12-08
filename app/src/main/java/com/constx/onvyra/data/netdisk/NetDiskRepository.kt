@@ -21,17 +21,22 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.File
 import java.util.WeakHashMap
 
 class NetDiskRepository(context: Context) {
     private val app = context.applicationContext
     private val credentials = credentialStore(app)
+    private val transferReceipts = transferReceiptStore(app)
     private val transports = List(11) { NetDiskHttp() }
     private val providers: Map<NetDiskPlatform, NetDiskProvider> = listOf(
-        LanzouNetDiskProvider(transports[0]), IlanzouNetDiskProvider(transports[1]), Pan123NetDiskProvider(transports[2]),
-        AliyunNetDiskProvider(transports[3]), QuarkNetDiskProvider(transports[4]), UcNetDiskProvider(transports[5]),
-        BaiduNetDiskProvider(transports[6]), XunleiNetDiskProvider(transports[7]), Pan115NetDiskProvider(transports[8]),
-        C139NetDiskProvider(transports[9]), GuangyaNetDiskProvider(transports[10])
+        LanzouNetDiskProvider(transports[0]), IlanzouNetDiskProvider(transports[1]),
+        Pan123NetDiskProvider(transports[2], transferReceipts),
+        AliyunNetDiskProvider(transports[3], transferReceipts), QuarkNetDiskProvider(transports[4], transferReceipts),
+        UcNetDiskProvider(transports[5], transferReceipts),
+        BaiduNetDiskProvider(transports[6], transferReceipts), XunleiNetDiskProvider(transports[7], transferReceipts),
+        Pan115NetDiskProvider(transports[8], transferReceipts), C139NetDiskProvider(transports[9]),
+        GuangyaNetDiskProvider(transports[10], transferReceipts)
     ).associateBy { it.platform }
 
     init { cookieScopes.register(transports) }
@@ -65,6 +70,15 @@ class NetDiskRepository(context: Context) {
         }
     }
 
+    suspend fun save(session: NetDiskSession, file: NetDiskFile): NetDiskSave {
+        if (file.isDirectory) throw NetDiskException("file_required", "请先打开文件夹，再选择需要转存的文件。")
+        return withContext(Dispatchers.IO) {
+            cookieScopes.withCredentials({ credentials.get(session.share.platform) }) { credential ->
+                providers.getValue(session.share.platform).save(session, file, credential)
+            }
+        }
+    }
+
     fun credential(platform: NetDiskPlatform): String = cookieScopes.read { credentials.get(platform) }
 
     fun saveCredential(platform: NetDiskPlatform, value: String) {
@@ -83,8 +97,14 @@ class NetDiskRepository(context: Context) {
     companion object {
         private val cookieScopes = NetDiskCookieScopes()
         @Volatile private var sharedCredentials: NetDiskCredentialStore? = null
+        @Volatile private var sharedTransferReceipts: NetDiskTransferReceipts? = null
         private fun credentialStore(context: Context): NetDiskCredentialStore = sharedCredentials ?: synchronized(this) {
             sharedCredentials ?: NetDiskCredentialStore(context).also { sharedCredentials = it }
+        }
+
+        private fun transferReceiptStore(context: Context): NetDiskTransferReceipts = sharedTransferReceipts ?: synchronized(this) {
+            sharedTransferReceipts ?: NetDiskTransferReceipts(File(context.noBackupFilesDir, "netdisk-transfer-receipts"))
+                .also { sharedTransferReceipts = it }
         }
     }
 }

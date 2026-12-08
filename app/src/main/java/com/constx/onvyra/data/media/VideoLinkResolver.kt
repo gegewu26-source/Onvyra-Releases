@@ -105,6 +105,45 @@ class VideoLinkResolver(httpClient: OkHttpClient) {
         }
     }
 
+    /** Verify platform-provided media, including CDN addresses without a filename extension. */
+    suspend fun verifyDirectMediaUrl(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        allowAudio: Boolean = false,
+        allowedUrl: (HttpUrl) -> Boolean,
+    ): VideoPlaybackSource = withContext(Dispatchers.IO) {
+        val original = url.toHttpUrlOrNull() ?: throw IOException("视频地址无效")
+        withVideoLinkTimeout {
+            var target = original
+            val visited = HashSet<HttpUrl>()
+            repeat(MAX_VIDEO_LINK_REDIRECTS + 1) {
+                currentCoroutineContext().ensureActive()
+                if (target.username.isNotEmpty() || target.password.isNotEmpty() || !allowedUrl(target)) {
+                    throw IOException("视频地址不属于平台的公开媒体源")
+                }
+                PrivateMediaAccess.requireAllowed(url = target.toString())
+                if (!visited.add(target)) throw IOException("视频地址出现循环跳转")
+                val response = readHeaders(target, headers, probeMedia = true)
+                if (response.code in 300..399 && response.code != 304) {
+                    target = response.location?.let(target::resolve) ?: throw IOException("视频地址缺少有效的跳转地址")
+                    return@repeat
+                }
+                if (response.code !in 200..299) throw IOException("视频流暂时不可用（HTTP ${response.code}）")
+                val mime = when (val type = response.contentType?.substringBefore(';')?.trim()?.lowercase()) {
+                    in HLS_CONTENT_TYPES -> "application/x-mpegURL"
+                    "application/dash+xml" -> type
+                    null, "", "application/octet-stream", "binary/octet-stream" -> response.sniffMediaMimeType()
+                    else -> type.takeIf { it.startsWith("video/") || allowAudio && it.startsWith("audio/") }
+                } ?: throw IOException("平台地址没有返回可验证的视频流")
+                return@withVideoLinkTimeout VideoPlaybackSource(
+                    url = target.toString(), kind = VideoPlaybackKind.DIRECT, mimeType = mime,
+                    headers = headers.ifEmpty { mapOf("User-Agent" to VIDEO_LINK_USER_AGENT) },
+                ).also(::requireAllowedPlaybackSource)
+            }
+            throw IOException("视频地址跳转次数过多")
+        }
+    }
+
     /** Resolve sharing redirects to the actual video webpage before local enhanced extraction. */
     suspend fun resolveLink(link: VideoLink): VideoLink = resolveTarget(link).link.also {
         requireAllowedVideoLink(link)
@@ -116,7 +155,10 @@ class VideoLinkResolver(httpClient: OkHttpClient) {
         requireAllowedVideoLink(link)
         // Re-parse rather than trusting caller-supplied embed addresses or platform labels.
         val canonical = parseVideoLink(link.url) ?: throw IOException("这不是可识别的视频链接")
-        playbackSource(canonical)?.let { return@withContext ResolvedLink(canonical) }
+        val canonicalUrl = checkNotNull(canonical.url.toHttpUrlOrNull())
+        if (douyinPlayletId(canonicalUrl) != null || playbackSource(canonical) != null) {
+            return@withContext ResolvedLink(canonical)
+        }
         val cached = synchronized(cache) {
             cache[canonical.url]?.takeIf { System.nanoTime() - it.createdAt < SHORT_LINK_CACHE_NS }?.target
         }
@@ -127,7 +169,7 @@ class VideoLinkResolver(httpClient: OkHttpClient) {
         }
 
         val resolved = withVideoLinkTimeout {
-            var target = canonical.url.toHttpUrlOrNull() ?: throw IOException("视频链接无效")
+            var target = canonicalUrl
             val visited = HashSet<String>()
             var redirects = 0
             while (true) {
@@ -135,7 +177,9 @@ class VideoLinkResolver(httpClient: OkHttpClient) {
                 PrivateMediaAccess.requireAllowed(url = target.toString())
                 if (!visited.add(target.toString())) throw IOException("视频分享链接出现循环跳转")
                 parseVideoLink(target.toString())?.let { parsed ->
-                    playbackSource(parsed)?.let { return@withVideoLinkTimeout ResolvedLink(parsed) }
+                    if (douyinPlayletId(target) != null || playbackSource(parsed) != null) {
+                        return@withVideoLinkTimeout ResolvedLink(parsed)
+                    }
                 }
                 val response = readHeaders(target)
                 if (response.code in 300..399 && response.code != 304) {
@@ -192,14 +236,21 @@ class VideoLinkResolver(httpClient: OkHttpClient) {
     }
 
     /** Cancellation closes the socket; response bodies are closed without reading media bytes. */
-    private suspend fun readHeaders(url: HttpUrl): VideoLinkHeaders = suspendCancellableCoroutine { continuation ->
+    private suspend fun readHeaders(
+        url: HttpUrl,
+        headers: Map<String, String> = emptyMap(),
+        probeMedia: Boolean = false,
+    ): VideoLinkHeaders = suspendCancellableCoroutine { continuation ->
         PrivateMediaAccess.requireAllowed(url = url.toString())
         val request = Request.Builder().url(url)
             .header("User-Agent", VIDEO_LINK_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,video/*;q=0.9,*/*;q=0.8")
-            .header("Range", "bytes=0-0")
+        headers.forEach { (name, value) -> request.header(name, value) }
+        if (probeMedia) request.header("Accept-Encoding", "identity")
+        val call = client.newCall(request
+            .header("Range", if (probeMedia) "bytes=0-15" else "bytes=0-0")
             .get().build()
-        val call = client.newCall(request)
+        )
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, error: IOException) {
@@ -209,7 +260,11 @@ class VideoLinkResolver(httpClient: OkHttpClient) {
             override fun onResponse(call: Call, response: Response) {
                 try {
                     val headers = response.use {
-                        VideoLinkHeaders(it.code, it.header("Location"), it.header("Content-Type"))
+                        val type = it.header("Content-Type")
+                        val mediaPrefix = if (probeMedia && it.isSuccessful &&
+                            type?.substringBefore(';')?.trim()?.lowercase() in OCTET_STREAM_TYPES
+                        ) it.peekBody(16).bytes() else null
+                        VideoLinkHeaders(it.code, it.header("Location"), type, mediaPrefix)
                     }
                     PrivateMediaAccess.requireAllowed(url = url.toString())
                     if (continuation.isActive) continuation.resume(headers)
@@ -234,7 +289,21 @@ internal fun requireAllowedPlaybackSource(source: VideoPlaybackSource) {
     }
 }
 
-private data class VideoLinkHeaders(val code: Int, val location: String?, val contentType: String?)
+private val OCTET_STREAM_TYPES = setOf(null, "", "application/octet-stream", "binary/octet-stream")
+
+private data class VideoLinkHeaders(
+    val code: Int, val location: String?, val contentType: String?, val mediaPrefix: ByteArray?,
+) {
+    fun sniffMediaMimeType(): String? {
+        val bytes = mediaPrefix ?: return null
+        if (bytes.size >= 8 && String(bytes, 4, 4, Charsets.US_ASCII) == "ftyp") return "video/mp4"
+        if (bytes.size >= 7 && String(bytes, 0, 7, Charsets.US_ASCII) == "#EXTM3U") return "application/x-mpegURL"
+        if (bytes.size >= 4 && bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() &&
+            bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()
+        ) return "video/webm"
+        return null
+    }
+}
 
 private val HLS_CONTENT_TYPES = setOf(
     "application/x-mpegurl", "application/vnd.apple.mpegurl", "application/mpegurl",

@@ -161,6 +161,57 @@ internal class SegmentScheduler(
             return (boundedWorkers * perConnection).coerceAtMost(segmentCap)
         }
 
+        internal fun rebalanceResumedPieces(
+            pieces: List<SegmentStore.Piece>,
+            workers: Int,
+            minSegmentSize: Long,
+            segmentCap: Long,
+        ): List<SegmentStore.Piece> {
+            if (workers <= 1 || pieces.none { it.written > 0 }) return pieces
+            val missingWorkers = workers - pieces.count { !it.complete }
+            if (missingWorkers <= 0) return pieces
+            val minimum = minSegmentSize.coerceAtLeast(1L)
+            fun SegmentStore.Piece.remaining() = length - written
+            if (pieces.none { it.remaining() / 2 >= minimum }) return pieces
+
+            // A fuller old grid can spend all of its slots on work already verified
+            // and written. Merge contiguous completed pieces only when space is tight.
+            val compactCompleted = segmentCap - pieces.size < missingWorkers
+            val balanced = ArrayList<SegmentStore.Piece>(pieces.size)
+            for (piece in pieces) {
+                val previous = balanced.lastOrNull()
+                if (compactCompleted && previous?.complete == true && piece.complete &&
+                    previous.end + 1 == piece.start
+                ) {
+                    previous.end = piece.end
+                    previous.written = previous.length
+                } else {
+                    balanced.add(SegmentStore.Piece(piece.start, piece.end, piece.written))
+                }
+            }
+            val splitLimit = minOf(missingWorkers.toLong(), segmentCap - balanced.size).toInt()
+            if (splitLimit <= 0) return pieces
+            val candidates = java.util.PriorityQueue(
+                compareByDescending<SegmentStore.Piece> { it.remaining() }.thenBy { it.start },
+            )
+            fun enqueueIfSplittable(piece: SegmentStore.Piece) {
+                if (piece.remaining() / 2 >= minimum) candidates.add(piece)
+            }
+            balanced.forEach(::enqueueIfSplittable)
+            repeat(splitLimit) {
+                val piece = candidates.poll() ?: return balanced.sortedBy { it.start }
+                val half = piece.remaining() / 2
+                val keep = (half / TAIL_ALIGN * TAIL_ALIGN).coerceAtLeast(minimum)
+                val suffixStart = piece.start + piece.written + keep
+                val suffix = SegmentStore.Piece(suffixStart, piece.end)
+                piece.end = suffixStart - 1
+                balanced.add(suffix)
+                enqueueIfSplittable(piece)
+                enqueueIfSplittable(suffix)
+            }
+            return balanced.sortedBy { it.start }
+        }
+
         /**
          * 判定窗口有效时，「在飞连接数相对目标并发」的最低比例。
          *
@@ -429,9 +480,11 @@ internal class SegmentScheduler(
             // file that no longer exists in its old form.
             restoredPieces = store.loadOrCreate(effBlock)
         }
-        val allSegments = restoredPieces.map { Segment(it) }
-        // Splits can be appended by the controller while another worker snapshots
-        // the grid. Copy-on-write gives both paths a safe iteration view.
+        // A resumed task may have inherited a coarse grid from a lower connection
+        // setting. Split only unwritten suffixes after validating the checkpoint.
+        val preparedPieces = rebalanceResumedPieces(restoredPieces, workers, config.minSegmentSize, segCap)
+        val allSegments = preparedPieces.map { Segment(it) }
+        // Runtime tail assistance can append splits while another worker snapshots the grid.
         val segmentList = java.util.concurrent.CopyOnWriteArrayList(allSegments)
 
         // ---------- 续传：已完成的分片跳过，累加已下载量 ----------
@@ -485,9 +538,6 @@ internal class SegmentScheduler(
          */
         val consecutiveSuccesses = AtomicInteger(0)
 
-        /** 本窗口内是否出现过限流（429/503）。有则不爬升，把窗口让给背压生效。 */
-        val windowThrottled = java.util.concurrent.atomic.AtomicBoolean(false)
-
         /**
          * 本窗口内是否出现过任何非成功结果（429/503、网络失败、授权失效、Range 被忽略）。
          *
@@ -495,7 +545,7 @@ internal class SegmentScheduler(
          * 在真实网盘 CDN（频繁 502/503）上会长期不为 0，于是**每一个**采样窗口都被判废，
          * 特性就成了"默认开着但从不生效"。而判断"多开的连接有没有换来吞吐"只需要
          * **本窗口**是干净的：窗口内有失败，测到的吞吐就不是这条链路的稳态能力。
-         * 背压与降并发仍由 [windowThrottled]/[consecutiveFailures] 那套负责，两者不混。
+         * 背压恢复另用无故障的进度窗口，吞吐学习不决定何时结束退避。
          */
         val windowHadFailure = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -557,14 +607,17 @@ internal class SegmentScheduler(
         /** 在天花板处稳定成功的分片计数（保留给诊断；恢复策略改用时间节流）。 */
         val ceilingStableCount = AtomicInteger(0)
 
-        /** 上次抬高天花板的时间（毫秒）—— 见 rampUpIfHealthy 里的恢复说明。 */
-        var lastCeilingRaiseAt = 0L
+        val recoveryLock = Any()
+        /** Earliest valid start of a progress window for increasing concurrency. */
+        var recoveryNotBeforeNanos = Long.MIN_VALUE
+        /** Time of the last actual decrease or ceiling recovery attempt. */
+        var ceilingChangedAtNanos: Long? = null
 
-        /** 当前的恢复间隔（毫秒，递增）。 */
         var recoverIntervalMs = FIRST_RECOVER_INTERVAL_MS
+        var previousRecoveryCeiling: Int? = null
 
-        /** 上次背压降档的时间（毫秒）—— 见 throttleDown 的说明。 */
-        var lastThrottleDownAt = 0L
+        /** Time of the last actual decrease, used to coalesce concurrent failures. */
+        var lastThrottleDownAtNanos: Long? = null
 
         /**
          * 天花板是否被**背压**压低（而不是被自适应控制器主动降档）。
@@ -581,7 +634,7 @@ internal class SegmentScheduler(
          * 旧实现把自适应降档直接写进 `ceiling`，而且把 backpressure 标记清成 false：
          * 一旦网络变差降到 8，之后网络明显变好也永远不会再试 16/32 ——
          * 因为控制器拿到的 `concurrencyLimit` 就是这个被写死的 8。
-         * 现在自适应降档单独记一个可恢复标记，由 [recoverCeilingIfDue] 逐步抬回去。
+         * 现在自适应降档单独记一个可恢复标记，由健康进度窗口逐步抬回去。
          */
         val ceilingCutByAdaptive = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -695,6 +748,7 @@ internal class SegmentScheduler(
         fun observeThroughput(nowNanos: Long, queued: Int) {
             if (adaptive == null) return
             synchronized(throughputLock) {
+                if (ceilingCutByBackpressure.get()) return
                 val elapsed = nowNanos - throughputWindowStartedAt
                 if (elapsed < ADAPTIVE_SAMPLE_INTERVAL_MS * 1_000_000L) return
                 val measuredAt = throughputWindowConcurrency
@@ -744,17 +798,18 @@ internal class SegmentScheduler(
                             "target=${decision.target} ceiling=${min(workers, ceiling.get())}",
                     )
                 }
-                decision.suggestedCeiling?.let { suggested ->
-                    ceiling.updateAndGet { current -> min(current, suggested) }
-                    // 打上"可恢复"标记：这是吞吐偏好，不是服务器的强制。
-                    // 链路变好后 recoverCeilingIfDue 会把天花板逐步抬回去，
-                    // 引擎才有机会重新试更高的档位。
-                    ceilingCutByAdaptive.set(true)
-                }
-                decision.target?.let {
-                    val target = it.coerceIn(1, ceiling.get())
-                    desired.set(target)
-                    ensureWorkersStarted(target)
+                synchronized(recoveryLock) {
+                    // A worker can receive backpressure during the throughput sample.
+                    if (ceilingCutByBackpressure.get()) return
+                    decision.suggestedCeiling?.let { suggested ->
+                        ceiling.updateAndGet { current -> min(current, suggested) }
+                        ceilingCutByAdaptive.set(true)
+                    }
+                    decision.target?.let {
+                        val target = it.coerceIn(1, ceiling.get())
+                        desired.set(target)
+                        ensureWorkersStarted(target)
+                    }
                 }
                 if (decision.target != null || decision.suggestedCeiling != null) {
                     reportConns()
@@ -918,8 +973,29 @@ internal class SegmentScheduler(
             return jittered.toLong().coerceIn(250L, 60_000L)
         }
 
+        fun postponeConnectionRecovery(waitMs: Long = FIRST_RECOVER_INTERVAL_MS, sourceThrottled: Boolean = false) {
+            val rolledBack = synchronized(recoveryLock) {
+                val wait = waitMs.coerceAtLeast(FIRST_RECOVER_INTERVAL_MS)
+                val now = System.nanoTime()
+                recoveryNotBeforeNanos = max(recoveryNotBeforeNanos, now + wait * 1_000_000L)
+                val previous = previousRecoveryCeiling
+                if (sourceThrottled && previous != null) {
+                    // A rejected +1 should return to the last working ceiling
+                    // without waiting to accumulate a full wave of errors.
+                    desired.updateAndGet { min(it, previous) }
+                    ceiling.updateAndGet { min(it, previous) }
+                    lastThrottleDownAtNanos = now
+                    ceilingChangedAtNanos = now
+                    recoverIntervalMs = min(recoverIntervalMs * 2, MAX_RECOVER_INTERVAL_MS)
+                    previousRecoveryCeiling = null
+                    true
+                } else false
+            }
+            if (rolledBack) reportConns()
+        }
+
         /**
-         * 背压下调：乘性减半，但不低于 4（用户上限本身小于 4 时取上限）。
+         * 背压下调：乘性减半，最低一个连接。
          * 仅调整目标整数，被 park 的协程自然让出。
          *
          * 【为什么要按时间限流】
@@ -933,31 +1009,29 @@ internal class SegmentScheduler(
          */
         fun throttleDown() {
             if (config.backpressureConsecutiveFailures <= 0) return
-            val now = System.currentTimeMillis()
-            if (now - lastThrottleDownAt < BACKPRESSURE_MIN_INTERVAL_MS) return
-            lastThrottleDownAt = now
-            val cur = desired.get()
-            // 【下限必须是 1】旧实现把背压下限定在 4 路：服务器只允许 1–3 条连接时，
-            // 降到 4 就再也降不动，于是持续 429/503 → 每个分片耗尽限流预算 → 整任务失败。
-            // 4 路下限只适用于"吞吐自适应"（那是我们自己的偏好），不适用于
-            // 服务器明确的"你太快了"信号 —— 那种情况下服务器说了算。
-            val target = max(1, cur / 2)
-            if (target < cur) {
+            synchronized(recoveryLock) {
+                val now = System.nanoTime()
+                val last = lastThrottleDownAtNanos
+                if (last != null && now - last < BACKPRESSURE_MIN_INTERVAL_MS * 1_000_000L) return
+                val cur = desired.get()
+                if (cur <= 1) return
+                val target = max(1, cur / 2)
+                lastThrottleDownAtNanos = now
+                ceilingChangedAtNanos = now
                 desired.set(target)
-                // 429/503 背压高于吞吐学习：清掉旧基线，不能让自适应立即爬回被拒档位。
                 ceiling.updateAndGet { min(it, target) }
-                // 打上"这是背压压低的"标记 —— 之后 rampUpIfHealthy 才有权把它抬回来。
-                // 没有这个标记，一次瞬时 503 就能把并发永久按在 1（实测真实网络上的现象）。
                 ceilingCutByBackpressure.set(true)
-                adaptive?.resetTo(target)
-                synchronized(throughputLock) {
-                    throughputWindowBytes = 0L
-                    throughputWindowStartedAt = System.nanoTime()
-                    throughputWindowConcurrency = target
-                    throughputWindowEligible = false
-                }
-                reportConns()
+                previousRecoveryCeiling = null
             }
+            synchronized(throughputLock) {
+                val currentTarget = desired.get()
+                adaptive?.resetTo(currentTarget)
+                throughputWindowBytes = 0L
+                throughputWindowStartedAt = System.nanoTime()
+                throughputWindowConcurrency = currentTarget
+                throughputWindowEligible = false
+            }
+            reportConns()
         }
 
         /**
@@ -972,39 +1046,48 @@ internal class SegmentScheduler(
          * 尽快跑满并发的场景。现由 [rampLoop] 每 [RAMP_INTERVAL_MS] 调用一次：
          * 窗口内有成功且未限流 → 上调一档。爬满时间与分片大小解耦。
          */
-        fun recoverCeilingIfDue(cap: Int) {
-            val nowMs = System.currentTimeMillis()
-            if (nowMs - lastCeilingRaiseAt < recoverIntervalMs) return
-            lastCeilingRaiseAt = nowMs
-            recoverIntervalMs = min(recoverIntervalMs * 2, MAX_RECOVER_INTERVAL_MS)
-            val step = if (cap * 2 <= workers) cap else cap + 1
-            val next = min(workers, max(cap + 1, step))
-            ceiling.set(next)
-            if (next >= workers) {
-                ceilingCutByBackpressure.set(false)
-                ceilingCutByAdaptive.set(false)
-            }
-        }
+        fun rampUpIfHealthy(progressWindowStartedAt: Long? = null) {
+            val target = synchronized(throughputLock) {
+                if (adaptive?.isProbing() == true) return
+                synchronized(recoveryLock) {
+                    val now = System.nanoTime()
+                    val recovering = ceilingCutByBackpressure.get()
+                    if (now < recoveryNotBeforeNanos) return
+                    if (recovering && (progressWindowStartedAt == null ||
+                            progressWindowStartedAt < recoveryNotBeforeNanos ||
+                            downloader.sharesCooldown(taskId, url))) return
 
-        fun rampUpIfHealthy() {
-            if (windowThrottled.get()) return                 // 窗口内被限流过：先稳住
-            // 控制器正在下探/上探时，保持档位，不让爬升打架
-            if (adaptive?.isProbing() == true) return
-            val cur = desired.get()
-            val cap = ceiling.get()
-
-            if (cur >= workers) return
-            if (cur >= cap) {
-                if (cap < workers && (ceilingCutByBackpressure.get() || ceilingCutByAdaptive.get())) {
-                    recoverCeilingIfDue(cap)
+                    val changed = ceilingChangedAtNanos
+                    val intervalElapsed = changed == null || now - changed >= recoverIntervalMs * 1_000_000L
+                    if (progressWindowStartedAt != null && intervalElapsed && previousRecoveryCeiling != null) {
+                        previousRecoveryCeiling = null
+                        recoverIntervalMs = FIRST_RECOVER_INTERVAL_MS
+                        if (desired.get() >= workers) {
+                            adaptive?.resetTo(workers)
+                            ceilingCutByBackpressure.set(false)
+                            ceilingCutByAdaptive.set(false)
+                        }
+                    }
+                    val cur = desired.get()
+                    if (cur >= workers) return
+                    var cap = ceiling.get()
+                    if (cur >= cap) {
+                        if (!recovering && !ceilingCutByAdaptive.get()) return
+                        if (!intervalElapsed) return
+                        if (recovering) previousRecoveryCeiling = cap
+                        cap = min(workers, cap + if (recovering) 1 else cap)
+                        ceiling.set(cap)
+                        ceilingChangedAtNanos = now
+                    }
+                    val next = min(cap, cur + max(1, (cur * RAMP_UP_FACTOR).toInt()))
+                    desired.set(next)
+                    if (next >= workers && !recovering) {
+                        ceilingCutByAdaptive.set(false)
+                    }
+                    next
                 }
-                return
             }
-            // 按比例上调（至少 +1）：log2 档数即可到顶。
-            val step = max(1, (cur * RAMP_UP_FACTOR).toInt())
-            val next = min(min(workers, cap), cur + step)
-            desired.set(next)
-            ensureWorkersStarted(next)
+            ensureWorkersStarted(target)
             reportConns()
         }
 
@@ -1027,30 +1110,21 @@ internal class SegmentScheduler(
          */
         val rampLoop = launch(ioDispatcher) {
             var lastBytes = downloaded.get()
+            var lastCheckedAt = System.nanoTime()
             while (isActive() && !needWholeFallback.get()) {
                 delay(RAMP_INTERVAL_MS)
                 val nowNanos = System.nanoTime()
+                val windowStartedAt = lastCheckedAt
+                lastCheckedAt = nowNanos
                 val cur = downloaded.get()
                 val progressed = cur > lastBytes
                 lastBytes = cur
-                if (adaptive != null) {
-                    // 自适应开启：档位最终由吞吐控制器决定，但**爬升期必须继续爬**。
-                    //
-                    // 【旧实现的死锁】这里原本无条件 `continue`，把爬升整段跳过；
-                    // 控制器则要等 `rampDone = desired >= workers` 才肯离开 WAIT_RAMP。
-                    // 两边互等 ⇒ desired 永远停在 slowStartInit（实测 -c 16 全程 4 路、49s；
-                    // 关掉自适应恢复爬升后 23s）。
-                    observeThroughput(nowNanos, queueSize())
-                    if (progressed) windowThrottled.set(false)
-                    // 只在控制器尚未开始探测时让爬升工作：一旦开始下探/上探，
-                    // desired 必须保持控制器设的档位，否则它测不到真实档位窗口。
-                    if (progressed && !adaptive.isProbing()) rampUpIfHealthy()
-                    continue
+                if (adaptive != null) observeThroughput(nowNanos, queueSize())
+                // Disabling slow start only changes the initial target. A fixed
+                // target still needs to recover while long response bodies are arriving.
+                if (progressed) {
+                    rampUpIfHealthy(windowStartedAt)
                 }
-                if (!config.slowStart) continue
-                if (!progressed) continue        // 本窗口没进展：不涨，也不清限流标记
-                rampUpIfHealthy()
-                windowThrottled.set(false)
             }
         }
 
@@ -1270,9 +1344,8 @@ internal class SegmentScheduler(
                                 }
                                 SegmentResult.THROTTLED -> {
                                     windowHadFailure.set(true)
-                                    // 标记本窗口被限流：rampLoop 会跳过这次爬升，
-                                    // 把 250ms 留给背压（throttleDown）生效。
-                                    windowThrottled.set(true)
+                                    val serverHint = downloader.retryAfterRemainingMs(taskId, attemptUrl)
+                                    postponeConnectionRecovery(serverHint ?: FIRST_RECOVER_INTERVAL_MS, sourceThrottled = true)
                                     consecutiveSuccesses.set(0)
                                     val n = consecutiveFailures.incrementAndGet()
                                     // 【关键修复】429/503 **不占用** maxRetries 预算，用独立且更宽松的预算。
@@ -1312,7 +1385,6 @@ internal class SegmentScheduler(
                                         // 打断，否则一个已经注定失败的任务要白等满整段退避。
                                         // 【服务器说了算】429/503 常带 Retry-After —— 它比任何指数退避都准确：
                                         // 等太短会继续被拒（白烧重试预算），等太长则白白拖慢整个任务。
-                                        val serverHint = downloader.takeRetryAfterMs(taskId, attemptUrl)
                                         if (serverHint != null && serverHint > 120_000L) {
                                             if (mirrors != null) {
                                                 mirrors.retireForTask(attemptUrl)
@@ -1366,6 +1438,7 @@ internal class SegmentScheduler(
                                         // 什么都不做：让任务按已经记录的原因结束。
                                     } else {
                                     windowHadFailure.set(true)
+                                    postponeConnectionRecovery()
                                     consecutiveSuccesses.set(0)
                                     seg.attempts++
                                     val n = consecutiveFailures.incrementAndGet()
@@ -1409,72 +1482,11 @@ internal class SegmentScheduler(
                 }
             }
             val startedWorkers = java.util.concurrent.atomic.AtomicIntegerArray(workers)
-            fun ensureSegmentSupply(targetWorkers: Int) {
-                if (targetWorkers <= gridConcurrency) return
-                val targetCount = min(
-                    segCap,
-                    (targetWorkers.toLong() *
-                        config.segmentsPerConnection.coerceIn(1, 64).toLong()),
-                )
-                var added = 0
-                synchronized(pendingLock) {
-                    val queued = pending.toMutableList()
-                    pending.clear()
-                    var incomplete = segmentList.count { !it.complete }
-                    while (incomplete < targetCount) {
-                        var bestIndex = -1
-                        var bestRemaining = 0L
-                        for (i in queued.indices) {
-                            val candidate = queued[i]
-                            if (candidate.complete) continue
-                            val remaining = candidate.remaining
-                            if (remaining > bestRemaining) {
-                                bestRemaining = remaining
-                                bestIndex = i
-                            }
-                        }
-                        if (bestIndex < 0) break
-                        val seg = queued[bestIndex]
-                        val from = seg.start + seg.written
-                        val remaining = seg.end - from + 1
-                        val minPiece = max(config.minSegmentSize, TAIL_ALIGN)
-                        if (remaining < 2 * minPiece) break
-                        val exactHalf = remaining / 2
-                        val firstLen = (exactHalf / TAIL_ALIGN) * TAIL_ALIGN
-                        if (firstLen < minPiece || remaining - firstLen < minPiece) break
-                        val splitEnd = from + firstLen - 1
-                        val oldEnd = seg.end
-                        seg.end = splitEnd
-                        val suffix = Segment(SegmentStore.Piece(splitEnd + 1, oldEnd))
-                        queued += suffix
-                        segmentList.add(suffix)
-                        incomplete++
-                        added++
-                    }
-                    queued.sortBy { it.start }
-                    pending.addAll(queued)
-                }
-                if (added > 0) persistProgress(force = true)
-                if (debugScheduler && (added > 0 || targetWorkers > gridConcurrency)) {
-                    println(
-                        "[sched] segment supply targetWorkers=$targetWorkers targetCount=$targetCount " +
-                            "added=$added incomplete=${segmentList.count { !it.complete }} pending=${queueSize()}",
-                    )
-                }
-            }
-
             ensureWorkersStarted = { target ->
-                ensureSegmentSupply(target)
                 val count = min(workers, target.coerceAtLeast(0))
                 for (idx in 0 until count) {
                     if (startedWorkers.compareAndSet(idx, 0, 1)) {
-                        val begun = jobs[idx].start()
-                        if (debugScheduler && idx >= gridConcurrency) {
-                            println(
-                                "[sched] start idx=$idx begun=$begun active=${jobs[idx].isActive} " +
-                                    "completed=${jobs[idx].isCompleted} cancelled=${jobs[idx].isCancelled}",
-                            )
-                        }
+                        jobs[idx].start()
                     }
                 }
                 if (debugScheduler) {

@@ -14,6 +14,9 @@ internal object AndroidControlApprovals {
         val key=key(owner,name,args)
         tickets[key]?.let { tickets[key]=it.copy(approved=true) }
     }
+    @Synchronized fun takeProposal(owner: String, name: String, args: String): String? =
+        tickets.remove(key(owner, name, args))?.takeUnless { it.approved }?.fingerprint
+
     @Synchronized fun consume(owner:String,name:String,args:String):String? =
         tickets.remove(key(owner,name,args))?.takeIf {it.approved}?.fingerprint
 }

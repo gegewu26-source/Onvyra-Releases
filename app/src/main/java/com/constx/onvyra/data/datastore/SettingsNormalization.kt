@@ -2,6 +2,7 @@ package com.constx.onvyra.data.datastore
 
 import me.rerere.ai.provider.ProviderSetting
 import com.constx.onvyra.data.datastore.migration.LEGACY_CHAT_PROVIDER_PRESETS
+import com.constx.onvyra.data.model.isBuiltinMode
 
 /** 读盘后和每次修改后都要过一遍，保证内存里的设置始终是规整的。 */
 internal fun Settings.normalized(): Settings =
@@ -51,7 +52,8 @@ internal fun Settings.withBuiltInDefaults(): Settings {
 internal fun Settings.withoutInvalidReferences(): Settings {
     val settings = this
     val validMcpServerIds = settings.mcpServers.map { it.id }.toSet()
-    val validModeInjectionIds = settings.modeInjections.map { it.id }.toSet()
+    val modeInjections = settings.modeInjections.filterNot { it.isBuiltinMode }.distinctBy { it.id }
+    val validModeInjectionIds = modeInjections.map { it.id }.toSet()
     val validLorebookIds = settings.lorebooks.map { it.id }.toSet()
     val validQuickMessageIds = settings.quickMessages.map { it.id }.toSet()
     val validModelIds by lazy { settings.providers.flatMap { it.models }.mapTo(HashSet()) { it.id } }
@@ -98,7 +100,7 @@ internal fun Settings.withoutInvalidReferences(): Settings {
             ?.takeIf { id -> asrProviders.any { provider -> provider.id == id } }
             ?: asrProviders.firstOrNull()?.id,
         favoriteModels = settings.favoriteModels.filter { it in validModelIds },
-        modeInjections = settings.modeInjections.distinctBy { it.id },
+        modeInjections = modeInjections,
         lorebooks = settings.lorebooks.distinctBy { it.id },
         quickMessages = settings.quickMessages.distinctBy { it.id },
     )

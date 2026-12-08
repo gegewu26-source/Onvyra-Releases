@@ -31,7 +31,7 @@ internal class AppUpdateRepository private constructor(context: Context) {
         .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
         .connectTimeout(5, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).callTimeout(10, TimeUnit.SECONDS)
         .build()
-    private val verifier = AppUpdateManifestVerifier(AppUpdateSource.PUBLIC_KEY_BASE64, AppUpdateSource.ORIGIN)
+    private val verifier = AppUpdateManifestVerifier(AppUpdateSource.PUBLIC_KEY_BASE64, AppUpdateSource.DOWNLOAD_BASE_URL)
     private val _state = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val state = _state.asStateFlow()
     private val _checking = MutableStateFlow(false)
@@ -116,7 +116,9 @@ internal class AppUpdateRepository private constructor(context: Context) {
 
 /** Public verification material only; the signing private key is never shipped in the app. */
 internal object AppUpdateSource {
-    const val ORIGIN = "https://162.14.64.237"
-    const val MANIFEST_URL = "$ORIGIN/onvyra-updates/latest.json"
+    private const val REPOSITORY = "gegewu26-source/Onvyra-Releases"
+    const val RELEASES_URL = "https://github.com/$REPOSITORY/releases"
+    const val DOWNLOAD_BASE_URL = "$RELEASES_URL/download/"
+    const val MANIFEST_URL = "https://raw.githubusercontent.com/$REPOSITORY/main/onvyra-updates/latest.json"
     const val PUBLIC_KEY_BASE64 = "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoS1Yn+s3CtYfJLH3RBO62shVthm1/jzkcfQ7JkXQuO6bk16HVp5zonkc1ERgL5onhQKXm9XTmPn3lB9D1TRgzs8fVefbGJ8eU/HIrJUOjiq86lKRDbJWzdYN0agDLNcQuihuZR9FzePEjkpw0/u45YiTsrpd+miU0sN364WFbLD45EhxrB6T+heyil+8UpxFGyu4/WLwQ3buOYfbskqcjBhItryU0ONByOItQ5ZDNKvKN9IDAh1Qt4072FknY6/Hqh4hFWbfFivqvNgUL3+RvlAQLNwB0Q6VwmIrm3PGotYWVxM9aTczUleVTVoVjGDEOVFphuKWz24a14ooFFitQ83mqma1xSK/xqXhvvxdtzFU6iEwTyPoQ2j3sUnbYpDf/z/P7efYc5NLzpUz2EofDCRhKB+ztiq8+KJYSUIF1PGRsg94t1BfXr4YpeKErHPGgzrdFk/ZD3Gwns7ngBd+NcspB3KvWZdC5VtoF71R+ayIpchYwHHqF6hAH/aWzhPHAgMBAAE="
 }

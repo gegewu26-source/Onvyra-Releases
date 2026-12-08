@@ -29,6 +29,9 @@ data class NetDiskListing(val files: List<NetDiskFile>, val nextCursor: String? 
 data class NetDiskDownload(val url: String, val fileName: String, val mimeType: String = "application/octet-stream",
     val headers: Map<String, String> = emptyMap(), val note: String? = null)
 
+/** Confirmation that the selected share item exists in the current cloud account. */
+data class NetDiskSave(val alreadySaved: Boolean)
+
 class NetDiskException(val reason: String, override val message: String) : Exception(message)
 
 /** Each implementation talks directly to its provider. No parser proxy URL exists. */
@@ -38,4 +41,6 @@ interface NetDiskProvider {
     suspend fun list(session: NetDiskSession, directoryId: String = "", cursor: String? = null,
         credential: String = ""): NetDiskListing
     suspend fun resolve(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskDownload
+    suspend fun save(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskSave =
+        throw NetDiskException("transfer_unsupported", "本版本尚未接入此网盘的账号转存。")
 }

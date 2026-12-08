@@ -3,6 +3,7 @@ package com.constx.onvyra.netdisk.download
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -13,6 +14,48 @@ import org.junit.Test
 
 /** End-to-end contracts call the production adapter and real vendored TurboDL core. */
 class NetDiskEngineContractTest {
+    @Test fun aThirtyTwoConnectionDownloadUsesAllRequestsWhenTheServerAcceptsThem() = runBlocking {
+        temporaryDirectory { work ->
+            NetDiskRangeFixture(NetDiskRangeFixture.payload(16 * 1024 * 1024)).use { fixture ->
+                fixture.concurrentTransferGate = CountDownLatch(32)
+                fixture.delayPerBlockMs = 4
+                val updates = CopyOnWriteArrayList<NetDiskEngineProgress>()
+                val output = withTimeout(30_000) {
+                    TurboNetDiskEngine().download(request(fixture, work).copy(connections = 32)) { updates += it }
+                }
+                assertPayload(fixture.bytes, output)
+                assertEquals("All 32 simultaneous response bodies must be real", 32, fixture.maxActiveTransfers.get())
+                assertEquals(32, updates.maxOf { it.peakActiveConnections })
+                assertTrue(updates.all { it.activeConnections in 0..32 })
+                assertTrue(updates.none { it.lastHttpStatus != null })
+            }
+        }
+    }
+
+    @Test fun aFixedConnectionDownloadRecoversFromAnHtml503WhileSlowRangesAreStillRunning() = runBlocking {
+        temporaryDirectory { work ->
+            NetDiskRangeFixture(NetDiskRangeFixture.payload(32 * 1024 * 1024)).use { fixture ->
+                fixture.initialRangeRejections = CountDownLatch(8)
+                fixture.delayPerBlockMs = 80
+                val running = async { TurboNetDiskEngine().download(request(fixture, work)) {} }
+                try {
+                    withTimeout(16_000) {
+                        while (fixture.peakBeforeFirstCompletion.get() <= 4 && !running.isCompleted) delay(50)
+                    }
+                    val retryDelay = (fixture.firstSuccessfulRangeAt.get() - fixture.lastRangeRejectionAt.get()) / 1_000_000
+                    assertTrue("Retry-After must apply to the rejected range wave, observed ${retryDelay}ms", retryDelay >= 1_800)
+                    assertTrue("While the earliest long ranges are still writing, healthy progress should let recovery exceed four active responses",
+                        fixture.peakBeforeFirstCompletion.get() > 4)
+                    fixture.delayPerBlockMs = 0
+                    assertPayload(fixture.bytes, withTimeout(25_000) { running.await() })
+                } finally {
+                    fixture.delayPerBlockMs = 0
+                    running.cancelAndJoin()
+                }
+            }
+        }
+    }
+
     @Test fun actualConcurrentRangeTransfersProduceTheExactPayloadAndRealProgress() = runBlocking {
         temporaryDirectory { work ->
             NetDiskRangeFixture().use { fixture ->

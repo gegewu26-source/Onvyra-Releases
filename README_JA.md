@@ -1,7 +1,7 @@
 # Onvyra
 
 <p align="center">
-  <img src="docs/icon.png" width="120" alt="Onvyra">
+  <img src="app/src/main/res/drawable-nodpi/mascot_art.webp" width="120" alt="Onvyra">
 </p>
 
 <p align="center">
@@ -105,7 +105,7 @@ android-control/         端末操作カーネル
 
 ## ライセンスとクレジット
 
-Onvyra は [RikkaHub](https://github.com/rikkahub/rikkahub) をベースにしており、[GNU Affero General Public License バージョン 3（AGPL-3.0）](LICENSE) で配布されています。変更版を再配布するときは、同じ条件で対応するソースコードを提供してください。変更版がネットワーク越しの利用に対応する場合、第 13 条により、その利用者にも対応するソースコードの入手手段を提供する必要があります。
+Onvyra は [GNU Affero General Public License バージョン 3（AGPL-3.0）](LICENSE) で配布しています。対応するソースコードと APK は、同じ GitHub Release に掲載します。
 
 第三者のコンポーネントにはそれぞれのライセンスと著作権表示が適用されます。[アプリの通知](app/src/main/assets/licenses/NOTICE.txt)、[Android 操作の通知](android-control/NOTICE.md)、[クラウドストレージの通知](THIRD_PARTY_NETDISK_NOTICES.txt)、[動画抽出コンポーネントの通知](app/src/main/assets/video_extractor/NOTICE.txt)を参照してください。
 

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
 import android.os.Looper
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -45,6 +46,8 @@ import androidx.webkit.WebViewFeature
 import com.constx.onvyra.R
 import com.constx.onvyra.data.media.VideoPlaybackKind
 import com.constx.onvyra.data.media.VideoPlaybackSource
+import com.constx.onvyra.data.media.VideoSeries
+import com.constx.onvyra.data.media.isOfficialDouyinEmbed
 import okhttp3.OkHttpClient
 import java.io.ByteArrayInputStream
 import java.util.UUID
@@ -54,12 +57,13 @@ import org.json.JSONTokener
 /** Owns playback outside AndroidView's hosts so fullscreen never creates a second player. */
 @SuppressLint("SetJavaScriptEnabled", "UnsafeOptInUsageError")
 internal class VideoPlaybackController(private val context: Context, private val httpClient: OkHttpClient) {
-    var view: View? = null
+    var view: View? by mutableStateOf(null)
         private set
     var player: ExoPlayer? = null
         private set
     var source: VideoPlaybackSource? by mutableStateOf(null)
         private set
+    var refreshedSeriesDirectory by mutableStateOf<VideoSeries?>(null)
     var error: String? by mutableStateOf(null)
         private set
     var loading by mutableStateOf(false)
@@ -79,8 +83,8 @@ internal class VideoPlaybackController(private val context: Context, private val
         private set
     var canSeek by mutableStateOf(false)
         private set
-    /** Display geometry, including non-square pixels and rotation, rather than a fixed movie box. */
-    var displayAspectRatio by mutableStateOf(DEFAULT_VIDEO_ASPECT_RATIO)
+    /** The known display geometry, including non-square pixels and rotation, of the current source. */
+    var displayAspectRatio: Float? by mutableStateOf(null)
         private set
     var qualityOptions: List<VideoQualityOption> by mutableStateOf(emptyList())
         private set
@@ -106,10 +110,11 @@ internal class VideoPlaybackController(private val context: Context, private val
     var released = false
         private set
     private var active = true
+    private var parkedInline = false
     private var customView: View? by mutableStateOf(null)
+    val playbackView: View? get() = customView ?: view
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private val scriptToken = UUID.randomUUID().toString()
-    private val script = videoControlScript(scriptToken)
     private val qualityOverrides = LinkedHashMap<String, TrackSelectionOverride>()
     private var webPollInFlight = false
     private var pictureTransform = VideoPictureTransform()
@@ -126,6 +131,7 @@ internal class VideoPlaybackController(private val context: Context, private val
         val keepNative = nextSource.kind == VideoPlaybackKind.DIRECT && player != null && view is PlayerView
         val keepFullscreen = fullscreenState
         if (!keepNative) clearContent()
+        if (source?.series?.id != nextSource.series?.id) refreshedSeriesDirectory = null
         source = nextSource
         error = null
         loading = true
@@ -136,9 +142,9 @@ internal class VideoPlaybackController(private val context: Context, private val
         playbackRequested = false
         playbackEnded = false
         canSeek = false
-        // Keep native geometry through a source handover until the next real video size arrives.
-        // Resetting to 16:9 in between visibly changes a fullscreen crop on every switch.
-        if (!keepNative) displayAspectRatio = DEFAULT_VIDEO_ASPECT_RATIO
+        // Retain native geometry while changing streams until the decoder supplies a new size.
+        val knownAspectRatio = nextSource.aspectRatio?.takeIf { it.isFinite() && it > 0f }
+        if (knownAspectRatio != null || !keepNative) displayAspectRatio = knownAspectRatio
         qualityOverrides.clear()
         qualityOptions = emptyList()
         selectedQualityId = null
@@ -231,6 +237,9 @@ internal class VideoPlaybackController(private val context: Context, private val
     }
 
     private fun loadWeb(source: VideoPlaybackSource) {
+        val fitDouyin = isOfficialDouyinEmbed(source.url, source)
+        val script = videoControlScript(scriptToken, fitDouyin)
+        val sourceAspectRatio = displayAspectRatio
         view = WebView(context).apply {
             tag = "inline-video-web-player"
             setBackgroundColor(android.graphics.Color.BLACK)
@@ -248,8 +257,8 @@ internal class VideoPlaybackController(private val context: Context, private val
                 setGeolocationEnabled(false)
                 mediaPlaybackRequiresUserGesture = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                useWideViewPort = true
-                loadWithOverviewMode = true
+                useWideViewPort = !fitDouyin
+                loadWithOverviewMode = !fitDouyin
                 displayZoomControls = false
                 builtInZoomControls = false
             }
@@ -270,6 +279,7 @@ internal class VideoPlaybackController(private val context: Context, private val
                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                     loading = true
                     webRateConfirmed = null
+                    displayAspectRatio = sourceAspectRatio.takeIf { url == source.url }
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
@@ -297,7 +307,7 @@ internal class VideoPlaybackController(private val context: Context, private val
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-                    if (customView != null) { callback.onCustomViewHidden(); return }
+                    if (released || customView != null) { callback.onCustomViewHidden(); return }
                     customView = view
                     customViewCallback = callback
                     fullscreenState = true
@@ -325,20 +335,15 @@ internal class VideoPlaybackController(private val context: Context, private val
         error = "平台播放器暂时无法播放，可尝试增强解析或打开原链接"
     }
 
-    fun attachTo(host: FrameLayout) {
+    fun attachTo(host: FrameLayout, target: View) {
         assertMainThread()
-        val target = customView ?: view ?: return
+        if (released || parkedInline) return
+        if (target is PlayerView && target.player !== player) target.player = player
         if (target.parent !== host) {
             (target.parent as? ViewGroup)?.removeView(target)
             host.removeAllViews()
             host.addView(target, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
-    }
-
-    fun detachFrom(host: FrameLayout) {
-        assertMainThread()
-        // A retiring inline/fullscreen host must not remove the view from its new host.
-        host.removeAllViews()
     }
 
     fun setFullscreen(value: Boolean) {
@@ -377,7 +382,7 @@ internal class VideoPlaybackController(private val context: Context, private val
         val content = native.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame) ?: return
         if (native.width <= 0 || native.height <= 0 || content.width <= 0 || content.height <= 0) return
         val cover = videoCoverScale(content.width.toFloat(), content.height.toFloat(), native.width.toFloat(), native.height.toFloat())
-        pictureTransform = if (!pictureManuallyTransformed) VideoPictureTransform(if (fullscreen) cover else 1f)
+        pictureTransform = if (!pictureManuallyTransformed) VideoPictureTransform()
             else clampVideoPicture(pictureTransform, content.width.toFloat(), content.height.toFloat(),
                 native.width.toFloat(), native.height.toFloat(), maxOf(4f, cover * 4f))
         applyPictureTransform(content)
@@ -441,9 +446,36 @@ internal class VideoPlaybackController(private val context: Context, private val
         }, 500)
     }
 
+    fun parkInlinePlayback(): Boolean {
+        assertMainThread()
+        val native = player ?: return false
+        val nativeView = view as? PlayerView ?: return false
+        if (released || fullscreen || error != null || source?.kind != VideoPlaybackKind.DIRECT ||
+            (native.bufferedPosition <= 0 && native.currentPosition <= 0)
+        ) return false
+        setActive(false)
+        onVideoTouched = null
+        parkedInline = true
+        // AndroidView disposal may be running during layout. A restored card can supersede this detach.
+        Handler(Looper.getMainLooper()).post {
+            if (parkedInline && !released && view === nativeView) {
+                nativeView.player = null
+                (nativeView.parent as? ViewGroup)?.removeView(nativeView)
+            }
+        }
+        return true
+    }
+
+    fun restoreInlinePlayback() {
+        assertMainThread()
+        parkedInline = false
+        refreshPlaybackState()
+    }
+
     /** No automatic resume: a user can scroll past videos without restarting audio. */
     fun setActive(value: Boolean) {
         assertMainThread()
+        if (released || parkedInline) return
         active = value
         (view as? WebView)?.let { if (value) it.onResume() else it.onPause() }
         if (!value) pause() else applyWebCommand("activate")
@@ -480,7 +512,7 @@ internal class VideoPlaybackController(private val context: Context, private val
         val web = view as? WebView ?: return
         if (webPollInFlight) return
         webPollInFlight = true
-        web.evaluateJavascript("window.__rikVideo ? JSON.stringify(window.__rikVideo.playback || null) : null") { raw ->
+        web.evaluateJavascript("window.__rikVideo ? JSON.stringify(window.__rikVideo.snapshot()) : null") { raw ->
             if (released || view !== web) return@evaluateJavascript
             webPollInFlight = false
             val snapshot = runCatching {
@@ -584,6 +616,7 @@ internal class VideoPlaybackController(private val context: Context, private val
     }
 
     private fun clearContent() {
+        refreshedSeriesDirectory = null
         endTemporarySpeed()
         hideCustomView()
         player?.release()
@@ -613,7 +646,7 @@ internal class VideoPlaybackController(private val context: Context, private val
         canSeek = false
         pictureTransform = VideoPictureTransform()
         pictureManuallyTransformed = false
-        displayAspectRatio = DEFAULT_VIDEO_ASPECT_RATIO
+        displayAspectRatio = null
         qualityOverrides.clear()
         qualityOptions = emptyList()
         selectedQualityId = null
@@ -626,8 +659,11 @@ internal class VideoPlaybackController(private val context: Context, private val
         if (released) return
         released = true
         onVideoTouched = null
-        clearContent()
-        source = null
+        // Compose may release the player while an AndroidView holder is being detached.
+        Handler(Looper.getMainLooper()).post {
+            clearContent()
+            source = null
+        }
     }
 }
 

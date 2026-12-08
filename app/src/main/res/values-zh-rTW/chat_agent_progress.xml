@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_command_agent_panel_title">子代理進度</string>
+    <string name="chat_command_agent_preparing">正在準備分派任務…</string>
+    <string name="chat_command_agent_counts">執行中 %1$d · 排隊 %2$d · 已結束 %3$d/%4$d</string>
+    <string name="chat_command_agent_no_workers">這次沒有分派子任務</string>
+    <string name="chat_command_agent_stage_planning">擬定分工</string>
+    <string name="chat_command_agent_stage_delegated">執行子任務</string>
+    <string name="chat_command_agent_stage_synthesis">彙整發現</string>
+    <string name="chat_command_agent_assignment">任務：%1$s</string>
+    <string name="chat_command_agent_collapse">收合詳情</string>
+    <string name="chat_command_agent_expand">展開詳情</string>
+    <string name="chat_command_agent_assignments">分工</string>
+    <string name="chat_command_agent_more_workers">還有 %1$d 個</string>
+    <string name="chat_command_agent_hide_workers">收合</string>
+    <string name="chat_command_agent_activity">執行紀錄</string>
+    <string name="chat_command_agent_tools_read">已查閱 %1$d 項</string>
+    <string name="chat_command_agent_tools_executed">已執行 %1$d 項</string>
+    <string name="chat_command_agent_tools_count">工具呼叫 %1$d 項</string>
+    <string name="chat_command_agent_approval_waiting">等待確認</string>
+    <string name="chat_command_agent_hosted_search">模型內建搜尋</string>
+    <string name="chat_command_agent_hosted_read">模型內建網頁讀取</string>
+    <string name="chat_command_agent_web_read">讀取網頁</string>
+    <string name="chat_command_agent_parent">父代理</string>
+    <string name="chat_command_agent_worker_task">任務</string>
+    <string name="chat_command_agent_worker_result">執行結果</string>
+    <string name="chat_command_agent_worker_error">失敗原因</string>
+</resources>

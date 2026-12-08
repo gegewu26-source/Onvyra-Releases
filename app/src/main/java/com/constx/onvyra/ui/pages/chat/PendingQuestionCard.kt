@@ -187,9 +187,11 @@ internal fun PendingQuestionCard(
     onPrevious: () -> Unit,
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
+    workerName: String? = null,
 ) {
     if (state.receiptAccepted) return
     val question = state.currentQuestion
+    val title = if (state.questions.size > 1) "等待你回答 · ${state.questionIndex + 1}/${state.questions.size}" else "等待你回答"
     Surface(
         modifier = modifier.fillMaxWidth().testTag("chat_pending_question_card"),
         shape = RoundedCornerShape(28.dp),
@@ -206,7 +208,7 @@ internal fun PendingQuestionCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(HugeIcons.BubbleChatQuestion, contentDescription = null, modifier = Modifier.size(18.dp))
                 Text(
-                    text = if (state.questions.size > 1) "等待你回答 · ${state.questionIndex + 1}/${state.questions.size}" else "等待你回答",
+                    text = workerName?.let { "$it · $title" } ?: title,
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f),
                 )

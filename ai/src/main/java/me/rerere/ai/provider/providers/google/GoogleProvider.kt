@@ -29,6 +29,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.util.generationCapacityError
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Modality
@@ -202,6 +203,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
         val bodyStr = client.newCall(request).awaitResult { response ->
             val body = response.body?.string() ?: ""
+            response.generationCapacityError(body)?.let { throw it }
             if (!response.isSuccessful) throw Exception("Failed to get response: ${response.code} $body")
             body
         }
@@ -302,6 +304,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 try {
                     if (t == null && response != null) {
                         val bodyStr = response.body.stringSafe()
+                        val capacity = response.generationCapacityError(bodyStr)
+                        if (capacity != null) {
+                            exception = capacity
+                            return
+                        }
                         if (!bodyStr.isNullOrEmpty()) {
                             val bodyElement = json.parseToJsonElement(bodyStr)
                             println(bodyElement)

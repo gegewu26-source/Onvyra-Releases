@@ -59,6 +59,7 @@ import com.constx.onvyra.R
  * @param steps 需要渲染的步骤数据列表
  * @param collapsedVisibleCount 折叠时保留可见的尾部步骤数
  * @param collapsedAdaptiveWidth 是否在折叠态下使用内容自适应宽度
+ * @param keepVisible 折叠时仍须显示的步骤
  * @param content 每个步骤的具体 UI，由 [ChainOfThoughtScope] 提供步骤构建能力
  */
 @Composable
@@ -70,10 +71,14 @@ fun <T> ChainOfThought(
     steps: List<T>,
     collapsedVisibleCount: Int = 2,
     collapsedAdaptiveWidth: Boolean = false,
+    keepVisible: (T) -> Boolean = { false },
     content: @Composable ChainOfThoughtScope.(T) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val canCollapse = steps.size > collapsedVisibleCount
+    val collapsedSteps = steps.filterIndexed { index, step ->
+        index >= steps.size - collapsedVisibleCount || keepVisible(step)
+    }
+    val canCollapse = steps.size > collapsedSteps.size
     val shouldFillCollapseControlWidth = expanded || !collapsedAdaptiveWidth
 
     Card(
@@ -91,7 +96,7 @@ fun <T> ChainOfThought(
             val visibleSteps = if (expanded || !canCollapse) {
                 steps
             } else {
-                steps.takeLast(collapsedVisibleCount)
+                collapsedSteps
             }
 
             // 显示展开/折叠按钮（统一在顶部）
@@ -131,7 +136,7 @@ fun <T> ChainOfThought(
                         } else {
                             stringResource(
                                 R.string.chain_of_thought_show_more_steps,
-                                steps.size - collapsedVisibleCount
+                                steps.size - collapsedSteps.size
                             )
                         },
                         style = MaterialTheme.typography.labelMedium,
@@ -140,25 +145,30 @@ fun <T> ChainOfThought(
                 }
             }
 
-            val lineColor = MaterialTheme.colorScheme.outlineVariant
             // 每个步骤只绘制自己的连线分段并在节点处留空，
             // 避免使用离屏合成 + BlendMode.Clear（离屏层过大时部分设备会退化，节点区域被清成黑块）。
             Column {
                 visibleSteps.fastForEachIndexed { index, step ->
                     val isFirst = index == 0
                     val isLast = index == visibleSteps.lastIndex
-                    val scope = remember(isFirst, isLast, lineColor) {
-                        ChainOfThoughtScopeImpl(
-                            isFirst = isFirst,
-                            isLast = isLast,
-                            lineColor = lineColor,
-                        )
-                    }
-                    scope.content(step)
+                    ChainOfThoughtRow(isFirst, isLast) { content(step) }
                 }
             }
         }
     }
+}
+
+@Composable
+internal fun ChainOfThoughtRow(
+    isFirst: Boolean,
+    isLast: Boolean,
+    content: @Composable ChainOfThoughtScope.() -> Unit,
+) {
+    val lineColor = MaterialTheme.colorScheme.outlineVariant
+    val scope = remember(isFirst, isLast, lineColor) {
+        ChainOfThoughtScopeImpl(isFirst, isLast, lineColor)
+    }
+    scope.content()
 }
 
 /**

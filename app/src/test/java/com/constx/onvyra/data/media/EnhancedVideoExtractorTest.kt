@@ -1,6 +1,7 @@
 package com.constx.onvyra.data.media
 
 import java.io.File
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -135,6 +136,40 @@ class EnhancedVideoExtractorTest {
     @Test fun `Douyin iframe metadata is converted back into the extractor canonical URL`() {
         assertEquals("https://www.douyin.com/video/7123456789012345678",
             canonicalExtractorUrl(parseVideoLink("https://open.douyin.com/player/video?vid=7123456789012345678")!!))
+    }
+
+    @Test fun `Douyin uses the original rendition instead of the selected watermarked download`() {
+        val result = parseYtDlpVideoInfo("""{
+            "url":"https://v3-default.douyinvod.com/video/marked.mp4?watermark=1",
+            "format_id":"download_addr-0","format_note":"Download video, watermarked",
+            "formats":[{
+                "url":"https://v3-default.douyinvod.com/video/original.mp4",
+                "format_id":"h264_1080p-0","format_note":"Playback video","ext":"mp4",
+                "vcodec":"h264","acodec":"aac","height":1920
+            }]
+        }""", requireOriginalDouyin = true)
+        assertEquals("https://v3-default.douyinvod.com/video/original.mp4", result.url)
+        assertEquals(VideoPlaybackKind.DIRECT, result.kind)
+    }
+
+    @Test fun `Douyin declines a result that only lists a download rendition`() {
+        val fixture = """{
+            "url":"https://v3-default.douyinvod.com/video/marked.mp4",
+            "format_id":"download_addr","format_note":"Download video","ext":"mp4"
+        }"""
+        assertNotNull(runCatching { parseYtDlpVideoInfo(fixture, requireOriginalDouyin = true) }.exceptionOrNull())
+    }
+
+    @Test fun `Douyin media allows the original CDN and refuses watermark indicators and lookalike hosts`() {
+        val host = "https://v3-default.douyinvod.com"
+        assertTrue(isDouyinOriginalMediaUrl("$host/video/tos/example?watermark=0".toHttpUrl()))
+        for (url in listOf(
+            "$host/video/playwm/fixture",
+            "$host/video/tos/fixture?watermark=1",
+            "$host/video/tos/fixture?watermark",
+            "$host/video/tos/fixture?logo_name=aweme_search_suffix",
+            "https://v3-default.douyinvod.com.example.test/video/tos/fixture",
+        )) assertFalse(url, isDouyinOriginalMediaUrl(url.toHttpUrl()))
     }
 
     @Test fun `finite positive source duration is retained and missing or invalid values stay unknown`() {

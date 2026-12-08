@@ -1,6 +1,7 @@
 package com.constx.onvyra.web
 
 import android.content.Context
+import com.constx.onvyra.R
 import com.auth0.jwt.JWT
 import com.auth0.jwt.JWTVerifier
 import com.auth0.jwt.algorithms.Algorithm
@@ -141,6 +142,11 @@ fun Application.configureWebApi(
     }
 
     routing {
+        // Keep the standalone Web UI asset and its URL; the APK only needs the drawable copy.
+        val faviconSize = runCatching {
+            context.resources.openRawResourceFd(R.drawable.mascot_art)?.use { it.length.takeIf { n -> n >= 0 } }
+        }.getOrNull()
+        sharedFaviconRoute(faviconSize) { context.resources.openRawResource(R.drawable.mascot_art) }
         route("/api") {
             post("/auth/token") {
                 val settings = settingsStore.settingsFlow.value

@@ -13,6 +13,9 @@ class NetDiskChatCoordinatorTest {
         val calls = ArrayList<Pair<String, String?>>()
         val resolved = ArrayList<NetDiskFile>()
         val enqueued = ArrayList<NetDiskDownload>()
+        val savedFiles = mutableSetOf<String>()
+        var transferChecksWaited = 0
+        var saving: suspend (NetDiskFile) -> NetDiskSave = { file -> NetDiskSave(alreadySaved = !savedFiles.add(file.id)) }
         val live = ArrayList<NetDiskDownloadTask>()
         var label = "同名目录"
         var destination = "tree-one"
@@ -33,6 +36,8 @@ class NetDiskChatCoordinatorTest {
                     destinationLabel = label, destinationTreeUri = destination)) }
             },
             tasks = { live.toList() }, destinationLabel = { label }, destinationKey = { destination },
+            save = { _, file -> saving(file) },
+            waitForTransferCheck = { transferChecksWaited++ },
         )
         suspend fun parse(owner: String = "chat-one") = service.parse(owner, "https://123pan.com/s/share")
     }
@@ -115,6 +120,90 @@ class NetDiskChatCoordinatorTest {
         assertFalse(blocked.toString().contains("TOKEN_SECRET"))
         val allowed = f.service.download("chat-one", sessionId = parsed.text("session_id"), allowTransfer = true)
         assertEquals(1, allowed.int("enqueued"))
+    }
+
+    @Test fun explicitSaveTransfersOnlySelectedFilesAndReturnsExistingReceipts() = runBlocking {
+        val f = Fixture()
+        f.listing = { _, _ -> NetDiskListing(listOf(file("a"), file("b"))) }
+        val parsed = f.parse()
+        val session = parsed.text("session_id")
+        val selected = parsed.array("files").last().jsonObject.text("id")
+
+        val saved = f.service.save("chat-one", sessionId = session, fileIds = listOf(selected))
+        assertEquals("saved", saved.text("status"))
+        assertEquals(1, saved.int("saved"))
+        assertEquals(0, saved.int("skipped"))
+        assertEquals(setOf("b"), f.savedFiles)
+        assertTrue(f.resolved.isEmpty())
+        assertTrue(f.enqueued.isEmpty())
+        assertFalse(saved.toString().contains("SECRET"))
+
+        val again = f.service.save("chat-one", sessionId = session, fileIds = listOf(selected))
+        assertEquals(0, again.int("saved"))
+        assertEquals(1, again.int("skipped"))
+    }
+
+    @Test fun previouslySavedFileIsReusedWhenDownloadRequiresTransfer() = runBlocking {
+        val f = Fixture()
+        val calls = mutableListOf<Boolean>()
+        f.resolving = { session, file ->
+            val approved = session.extra["allow_transfer"] == JsonPrimitive(true)
+            calls.add(approved)
+            if (!approved) throw NetDiskException("transfer_required", "Provider requires transfer")
+            assertTrue(file.id in f.savedFiles)
+            NetDiskDownload("https://download.invalid/file", file.name)
+        }
+        val id = f.parse().text("session_id")
+        assertEquals(1, f.service.save("chat-one", sessionId = id).int("saved"))
+
+        val result = f.service.download("chat-one", sessionId = id, allowTransfer = true)
+        assertEquals(listOf(false, true), calls)
+        assertEquals(1, result.int("enqueued"))
+        assertEquals(setOf("a"), f.savedFiles)
+    }
+
+    @Test fun approvedDownloadWaitsForTheSameTransferBeforeEnqueueing() = runBlocking {
+        val f = Fixture()
+        val confirmedChecks = mutableListOf<NetDiskFile>()
+        f.resolving = { session, file ->
+            if (session.extra["allow_transfer"] != JsonPrimitive(true))
+                throw NetDiskException("transfer_required", "Provider requires transfer")
+            confirmedChecks.add(file)
+            assertTrue(f.enqueued.isEmpty())
+            if (confirmedChecks.size < 3) throw NetDiskException("transfer_pending", "Receipt is pending")
+            NetDiskDownload("https://download.invalid/file", file.name)
+        }
+
+        val result = f.service.download("chat-one", shareText = "https://123pan.com/s/share", allowTransfer = true)
+        assertEquals(1, result.int("enqueued"))
+        assertEquals(2, f.transferChecksWaited)
+        assertEquals(3, confirmedChecks.size)
+        assertTrue(confirmedChecks.all { it === confirmedChecks.first() })
+    }
+
+    @Test fun pendingTransferChecksAreBoundedAndOtherProviderErrorsAreNotRetried() = runBlocking {
+        val f = Fixture()
+        var failure = "transfer_pending"
+        var approvedChecks = 0
+        f.resolving = { session, _ ->
+            if (session.extra["allow_transfer"] != JsonPrimitive(true))
+                throw NetDiskException("transfer_required", "Provider requires transfer")
+            approvedChecks++
+            throw NetDiskException(failure, "Provider result")
+        }
+        val id = f.parse().text("session_id")
+        val pending = f.service.download("chat-one", sessionId = id, allowTransfer = true)
+        assertEquals("transfer_pending", pending.text("error_code"))
+        assertEquals(4, approvedChecks)
+        assertEquals(3, f.transferChecksWaited)
+        assertTrue(f.enqueued.isEmpty())
+
+        failure = "network"
+        val failed = f.service.download("chat-one", sessionId = id, allowTransfer = true)
+        assertEquals("network", failed.text("error_code"))
+        assertEquals(5, approvedChecks)
+        assertEquals(3, f.transferChecksWaited)
+        assertTrue(f.enqueued.isEmpty())
     }
 
     @Test fun retryDeduplicatesRealTasksAndStatusReadsLiveProgress() = runBlocking {

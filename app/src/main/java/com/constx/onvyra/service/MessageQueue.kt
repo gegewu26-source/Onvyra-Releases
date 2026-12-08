@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
+import com.constx.onvyra.data.model.ChatCommand
 import com.constx.onvyra.data.model.Conversation
 import com.constx.onvyra.data.model.localFileUrls
 import kotlin.uuid.Uuid
@@ -19,6 +20,7 @@ data class QueuedMessage(
     val dispatched: Boolean = false,
     // Optional in-memory observer; null result means the queued message was withdrawn.
     val reply: CompletableDeferred<String?>? = null,
+    val commands: Set<ChatCommand> = emptySet(),
 )
 
 data class MessageQueueState(
@@ -46,7 +48,7 @@ class MessageQueue {
 
     @Synchronized
     fun enqueue(parts: List<UIMessagePart>, answer: Boolean = true, reply: CompletableDeferred<String?>? = null,
-        steering: Boolean = false) {
+        steering: Boolean = false, commands: Set<ChatCommand> = emptySet()) {
         if (parts.isEmptyInputMessage()) {
             reply?.complete(null)
             return
@@ -57,6 +59,7 @@ class MessageQueue {
                 answer = answer,
                 reply = reply,
                 steering = steering,
+                commands = commands,
             ),
         )
     }

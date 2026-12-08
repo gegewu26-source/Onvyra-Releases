@@ -3,6 +3,7 @@ package com.constx.onvyra.data.ai
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -11,14 +12,20 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.isDedicatedImageModel
@@ -46,17 +53,25 @@ import com.constx.onvyra.data.files.FileFolders
 import com.constx.onvyra.data.ai.transformers.onGenerationFinish
 import com.constx.onvyra.data.ai.transformers.transforms
 import com.constx.onvyra.data.ai.transformers.visualTransforms
+import com.constx.onvyra.data.ai.transformers.redactPrivateMediaToolHistory
 import com.constx.onvyra.data.datastore.Settings
 import com.constx.onvyra.data.datastore.findProvider
 import com.constx.onvyra.data.model.Assistant
 import com.constx.onvyra.data.model.AndroidControlPermissionMode
+import com.constx.onvyra.data.model.ChatAgentRunStatus
+import com.constx.onvyra.data.model.ChatGoalStatus
 import com.constx.onvyra.data.model.withCompletedQuestion
 import com.constx.onvyra.data.model.isAwaitingTaskAnswer
 import com.constx.onvyra.data.model.deferTaskAnswer
 import com.constx.onvyra.data.ai.tools.local.validateAskUserQuestions
+import com.constx.onvyra.data.ai.tools.withScheduleClock
+import com.constx.onvyra.data.ai.tools.Subtask
+import com.constx.onvyra.data.ai.tools.createAutomaticAgentDelegationTool
+import com.constx.onvyra.data.ai.tools.DELEGATE_SUBTASKS_TOOL
 import com.constx.onvyra.data.model.MemoryFile
 import java.io.File
 import java.io.IOException
+import java.time.ZonedDateTime
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
@@ -67,20 +82,49 @@ import kotlin.uuid.Uuid
 private const val TAG = "GenerationHandler"
 private const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
 private const val TOOL_OUTPUT_PREVIEW_CHARS = 4 * 1024
+private const val AGENT_WORKER_NAME = "onvyra_agent_worker_name"
 
 // These bounded structured results keep their JSON intact for their UI and follow-up identifiers.
 private val TOOLS_WITHOUT_OUTPUT_TRUNCATION = setOf(
-    "search_web", "read_context_history", "netdisk_parse", "netdisk_download", "netdisk_download_status",
+    "search_web", "read_context_history", "netdisk_parse", "netdisk_save", "netdisk_download", "netdisk_download_status",
 )
 private const val MAX_PROVIDER_NETWORK_RETRIES = 3
 private const val INITIAL_PROVIDER_RETRY_DELAY_MS = 1_000L
 
 private class StreamChunkHandlingException(cause: Throwable) : RuntimeException(cause)
 
+internal fun UIMessagePart.Tool.agentWorkerName(): String? =
+    (metadata?.get(AGENT_WORKER_NAME) as? JsonPrimitive)?.contentOrNull
+
+internal fun UIMessagePart.Tool.withAgentWorkerName(name: String): UIMessagePart.Tool = copy(
+    metadata = JsonObject(metadata.orEmpty() + (AGENT_WORKER_NAME to JsonPrimitive(name.take(60)))),
+)
+
+private fun UIMessagePart.isAgentWorkerTool(): Boolean = this is UIMessagePart.Tool && agentWorkerName() != null
+
+internal fun UIMessage.withoutAgentDispatch(): UIMessage =
+    copy(parts = parts.filterNot { it.isAgentDispatchText() || it.isAgentWorkerTool() })
+
+private fun UIMessage.withoutAgentAnnouncement(): UIMessage =
+    copy(parts = parts.filterNot { it.isAgentDispatchText() })
+
+private fun UIMessage.isAgentDispatchOnly(): Boolean =
+    role == MessageRole.ASSISTANT && parts.firstOrNull()?.isAgentDispatchText() == true &&
+        parts.drop(1).all { it.isAgentWorkerTool() || it is UIMessagePart.Text && it.text.isBlank() }
+
+internal class AgentHandoffEvents(
+    val onDispatch: suspend (String) -> Unit,
+    val onTool: suspend (UIMessagePart.Tool) -> Unit,
+    val onArchive: suspend (AgentWorkflowHistory) -> Unit,
+)
+
 @Serializable
 sealed interface GenerationChunk {
     data class Messages(
-        val messages: List<UIMessage>
+        val messages: List<UIMessage>,
+        val goalRound: GoalRound? = null,
+        @Transient internal val agentDispatchReceipt: CompletableDeferred<Unit>? = null,
+        @Transient internal val agentWorkflowArchived: Boolean = false,
     ) : GenerationChunk
 }
 
@@ -89,7 +133,7 @@ class GenerationLoop(
     private val providerManager: ProviderManager,
     private val json: Json,
 ) {
-    fun generateText(
+    internal fun generateText(
         settings: Settings,
         model: Model,
         messages: List<UIMessage>,
@@ -113,6 +157,15 @@ class GenerationLoop(
         currentPermissionMode: () -> AndroidControlPermissionMode = { assistant.androidControlPermissionMode },
         awaitUserAnswer: (suspend (List<UIMessage>, UIMessagePart.Tool) -> UIMessagePart.Tool)? = null,
         onQuestionSnapshot: (suspend (List<UIMessage>) -> Unit)? = null,
+        goalContinuation: GoalContinuation? = null,
+        readOnly: Boolean = false,
+        initialAgentRequested: Boolean = false,
+        prepareAgentHandoff: (suspend (
+            List<UIMessage>, suspend (String) -> Unit, suspend (UIMessagePart.Tool) -> Unit,
+            suspend (AgentWorkflowHistory) -> Unit,
+        ) -> String?)? = null,
+        allowAutomaticAgentHandoff: ((UIMessage) -> Boolean)? = null,
+        prepareAutomaticAgentHandoff: (suspend (List<UIMessage>, List<Subtask>, AgentHandoffEvents) -> String?)? = null,
     ): Flow<GenerationChunk> = channelFlow {
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
         val providerImpl = providerManager.getProviderByType(provider)
@@ -123,11 +176,110 @@ class GenerationLoop(
         val tools = deferredMcp?.executionTools ?: tools
 
         var messages: List<UIMessage> = messages
+        var turnStarted = ZonedDateTime.now()
         val taskQuestions = AsyncTaskQuestions(this)
 
         suspend fun publish(chunk: GenerationChunk.Messages) {
-            onSnapshot?.invoke(chunk.messages)
-            send(chunk)
+            val last = chunk.messages.lastOrNull()
+            val visible = if (goalContinuation != null && last?.role == MessageRole.ASSISTANT) {
+                chunk.copy(messages = chunk.messages.dropLast(1) + withoutGoalMarker(last))
+            } else chunk
+            onSnapshot?.invoke(visible.messages)
+            send(visible)
+        }
+
+        fun handoffEvents(requestId: Uuid, existingDispatchId: Uuid? = null): AgentHandoffEvents {
+            val transcriptLock = Mutex()
+            var dispatchId = existingDispatchId
+            return AgentHandoffEvents(
+                onDispatch = { announcement ->
+                    val receipt = CompletableDeferred<Unit>()
+                    val notice = agentDispatchAnnouncement(announcement, requestId)
+                    val previous = messages.lastOrNull()?.takeIf { it.id == dispatchId }
+                    if (previous == null) {
+                        val dispatch = UIMessage(
+                            role = MessageRole.ASSISTANT,
+                            modelId = model.id,
+                            parts = listOf(notice),
+                        )
+                        dispatchId = dispatch.id
+                        messages = messages + dispatch
+                    } else {
+                        messages = messages.dropLast(1) + previous.copy(parts = previous.parts + notice)
+                    }
+                    publish(GenerationChunk.Messages(messages, agentDispatchReceipt = receipt))
+                    receipt.await()
+                },
+                onTool = { tool ->
+                    transcriptLock.withLock {
+                        val dispatch = checkNotNull(messages.lastOrNull { it.id == dispatchId })
+                        val position = dispatch.parts.indexOfFirst {
+                            it is UIMessagePart.Tool && it.toolCallId == tool.toolCallId
+                        }
+                        val parts = if (position < 0) dispatch.parts + tool else
+                            dispatch.parts.toMutableList().apply { set(position, tool) }
+                        val updated = dispatch.withImageToolResults(parts)
+                        messages = messages.map { if (it.id == updated.id) updated else it }
+                        if (tool.isExecuted && !tool.isAwaitingTaskAnswer) {
+                            goalContinuation?.recordImageToolResult(tool)
+                        }
+                        val receipt = if (tool.isExecuted && !tool.isAwaitingTaskAnswer) null
+                            else CompletableDeferred<Unit>()
+                        publish(GenerationChunk.Messages(messages, agentDispatchReceipt = receipt))
+                        receipt?.await()
+                    }
+                },
+                onArchive = { history ->
+                    transcriptLock.withLock {
+                        val dispatch = messages.lastOrNull { it.id == dispatchId }
+                        if (dispatch != null) {
+                            val updated = dispatch.withAgentWorkflowHistory(history)
+                            if (updated !== dispatch) {
+                                messages = messages.map { if (it.id == updated.id) updated else it }
+                                if (history.status == ChatAgentRunStatus.CANCELLED) {
+                                    onSnapshot?.invoke(messages)
+                                } else {
+                                    publish(GenerationChunk.Messages(messages, agentWorkflowArchived = true))
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+        }
+
+        fun automaticAgentRequest(): UIMessage? {
+            val userIndex = messages.indexOfLast { it.role == MessageRole.USER && !it.isSynthetic }
+            if (userIndex < 0) return null
+            val request = messages[userIndex]
+            if (allowAutomaticAgentHandoff?.invoke(request) != true ||
+                messages.asSequence().drop(userIndex + 1).any { reply ->
+                    reply.agentWorkflowRequestId() == request.id ||
+                        reply.getTools().any { it.toolName == DELEGATE_SUBTASKS_TOOL && it.isExecuted }
+                }
+            ) return null
+            return request
+        }
+
+        val automaticAgentTool = prepareAutomaticAgentHandoff?.let { runHandoff ->
+            createAutomaticAgentDelegationTool { assignments ->
+                val request = automaticAgentRequest()
+                val owner = messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
+                if (request == null || owner == null) return@createAutomaticAgentDelegationTool null
+                var handoff: String? = null
+                val run: suspend () -> Unit = {
+                    handoff = runHandoff(messages, assignments, handoffEvents(request.id, owner.id))
+                }
+                if (steering != null) steering.runRequest(run) else run()
+                handoff
+            }
+        }
+
+        fun requestTools(): List<Tool> {
+            val available = deferredMcp?.requestTools(messages) ?: tools
+            return if (automaticAgentTool != null && automaticAgentRequest() != null) {
+                available + automaticAgentTool
+            } else available
         }
 
         suspend fun consumeNewInstructions(): Boolean {
@@ -142,6 +294,8 @@ class GenerationLoop(
                     // The request child has already joined, and each finished tool has emitted its
                     // result. Close stale proposals before introducing a new user turn.
                     messages = messages.finishSupersededToolCalls() + input
+                    goalContinuation?.onNewInstruction()
+                    turnStarted = ZonedDateTime.now()
                     publish(GenerationChunk.Messages(messages))
                     appended = true
                 }
@@ -183,7 +337,7 @@ class GenerationLoop(
             val waitingId = waitingQuestion?.toolCallId
             val replacements = mutableMapOf<Pair<String, String>, UIMessagePart.Tool>()
             messages.flatMap { it.getTools() }.filter { tool ->
-                tool.toolName == "ask_user" && (tool.isAwaitingTaskAnswer ||
+                tool.agentWorkerName() == null && tool.toolName == "ask_user" && (tool.isAwaitingTaskAnswer ||
                     !tool.isExecuted && tool.approvalState !is ToolApprovalState.Denied && tool.approvalState !is ToolApprovalState.Answered)
             }.forEach { question ->
                 if (question.toolCallId == waitingId && question.input == waitingQuestion?.input) return@forEach
@@ -255,7 +409,11 @@ class GenerationLoop(
         }
         val resumingDirectImage = messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
             ?.parts?.takeIf { parts -> parts.filterIsInstance<UIMessagePart.Tool>().any { it.isDirectImageRequest && !it.isExecuted } }
-        if (!startedWithAdditionalInput && !taskQuestions.hasPending && primaryImageTool != null && imageRequest != null &&
+        var continueGoalInNewMessage = false
+        val directImageAllowed = goalContinuation == null || resumingDirectImage != null ||
+            ModelAbility.TOOL !in model.abilities && messages.lastOrNull()?.role == MessageRole.USER
+        if (directImageAllowed && !initialAgentRequested && !startedWithAdditionalInput && !taskQuestions.hasPending &&
+            primaryImageTool != null && imageRequest != null &&
             (resumingDirectImage != null || messages.lastOrNull()?.getTools().orEmpty().none { it.canResumeExecution })) {
             // Dispatch a creation action, not a request for the chat model to decide whether
             // an upstream gateway exposed a built-in image tool. This still calls this model.
@@ -276,10 +434,16 @@ class GenerationLoop(
             messages = messages.onGenerationFinish(outputTransformers, context, model, assistant, settings)
             publish(GenerationChunk.Messages(messages))
             // An image request is an actual tool action and may already have consumed quota.
-            // Complete it once, then replan with any input received during that action.
+            // Review goal images and replan with any input received during the action.
             if (!consumeNewInstructions()) {
-                onTaskCompleted?.invoke(imageRevision)
-                return@channelFlow
+                if (goalContinuation == null) {
+                    onTaskCompleted?.invoke(imageRevision)
+                    return@channelFlow
+                }
+                val round = goalContinuation.finishRound(messages.last())
+                publish(GenerationChunk.Messages(messages, goalRound = round))
+                if (round.status != ChatGoalStatus.RUNNING) return@channelFlow
+                continueGoalInNewMessage = true
             }
         }
 
@@ -300,7 +464,8 @@ class GenerationLoop(
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
             // Check if we have tool calls ready to continue after user interaction.
-            val previousCalls = messages.lastOrNull()?.getTools().orEmpty().filter { !it.isExecuted }
+            val previousCalls = messages.lastOrNull()?.getTools().orEmpty()
+                .filter { it.agentWorkerName() == null && !it.isExecuted }
             val pendingTools = previousCalls.map { call ->
                 resolveTaskToolApproval(call, tools.find { it.name == call.toolName }, currentPermissionMode())
             }
@@ -321,52 +486,86 @@ class GenerationLoop(
             // Skip generation if we have approved/denied tool calls to handle
             if (pendingTools.isEmpty()) {
                 val requestRevision = steering?.snapshotRevision() ?: 0L
-                val request: suspend () -> Unit = { generateInternal(
-                    assistant = assistant,
-                    settings = settings,
-                    messages = messages,
-                    onUpdateMessages = {
-                        messages = it.transforms(
-                            transformers = outputTransformers,
-                            context = context,
-                            model = model,
-                            assistant = assistant,
-                            settings = settings
-                        )
-                        publish(
-                            GenerationChunk.Messages(
-                                messages.visualTransforms(
-                                    transformers = outputTransformers,
-                                    context = context,
-                                    model = model,
-                                    assistant = assistant,
-                                    settings = settings
+                val newMessage = continueGoalInNewMessage || startNewMessage && stepIndex == 0
+                continueGoalInNewMessage = false
+                val reviewMessageId = goalContinuation?.imageReviewMessageId
+                val imageReviewInput = if (reviewMessageId == null) null else {
+                    val source = messages.lastOrNull { it.id == reviewMessageId }
+                    val artifact = source?.let { redactPrivateMediaToolHistory(listOf(it)).single().latestGoalImage() }
+                    artifact?.let { goalImageReviewInput(model, it) }
+                }
+                if (reviewMessageId != null && consumeNewInstructions()) {
+                    stepIndex = 0
+                    continue
+                }
+                if (goalContinuation != null && reviewMessageId != null && imageReviewInput == null) {
+                    val reason = if (Modality.IMAGE !in model.inputModalities) {
+                        "已保留生成的图片。当前聊天模型不支持图片输入，无法检查是否符合目标。"
+                    } else {
+                        "已保留生成的图片，但模型无法读取图片进行检查，目标已暂停。"
+                    }
+                    publish(GenerationChunk.Messages(messages, goalRound = goalContinuation.pauseImageReview(reason)))
+                    break
+                }
+                val request: suspend () -> Unit = {
+                    val requestId = messages.lastOrNull { it.role == MessageRole.USER }?.id
+                    val agentHandoff = if (prepareAgentHandoff != null && requestId != null) {
+                        val events = handoffEvents(requestId)
+                        prepareAgentHandoff(messages, events.onDispatch, events.onTool, events.onArchive)
+                    } else null
+                    val continuePublishedDispatch = messages.lastOrNull()?.isAgentDispatchOnly() == true
+                    generateInternal(
+                        assistant = assistant,
+                        settings = settings,
+                        messages = messages,
+                        onUpdateMessages = {
+                            messages = it.transforms(
+                                transformers = outputTransformers,
+                                context = context,
+                                model = model,
+                                assistant = assistant,
+                                settings = settings
+                            )
+                            publish(
+                                GenerationChunk.Messages(
+                                    messages.visualTransforms(
+                                        transformers = outputTransformers,
+                                        context = context,
+                                        model = model,
+                                        assistant = assistant,
+                                        settings = settings
+                                    )
                                 )
                             )
-                        )
-                    },
-                    transformers = inputTransformers,
-                    model = model,
-                    providerImpl = providerImpl,
-                    provider = provider,
-                    tools = deferredMcp?.requestTools(messages) ?: tools,
-                    memories = memories ?: emptyList(),
-                    stream = assistant.streamOutput,
-                    processingStatus = processingStatus,
-                    conversationSystemPrompt = conversationSystemPrompt,
-                    conversationId = conversationId,
-                    workspaceCwd = workspaceCwd,
-                    prepareContext = prepareContext,
-                    runtimeSystemPrompt = listOfNotNull(runtimeSystemPrompt,
-                        taskQuestions.pendingQuestion?.let { question ->
-                            "Question ${question.toolCallId} is still awaiting the user's real answer. " +
-                                "Continue useful work that does not depend on that answer. Never assume a choice or repeat the question. " +
-                                "When all remaining work depends on it, give a brief progress update without tool calls; the app keeps the task alive while waiting."
-                        }).joinToString("\n").ifBlank { null },
-                    permissionMode = currentPermissionMode(),
-                    currentPermissionMode = currentPermissionMode,
-                    appendNewMessage = startNewMessage && stepIndex == 0,
-                ) }
+                        },
+                        transformers = inputTransformers,
+                        model = model,
+                        providerImpl = providerImpl,
+                        provider = provider,
+                        tools = requestTools(),
+                        memories = memories ?: emptyList(),
+                        stream = assistant.streamOutput,
+                        processingStatus = processingStatus,
+                        conversationSystemPrompt = conversationSystemPrompt,
+                        conversationId = conversationId,
+                        workspaceCwd = workspaceCwd,
+                        prepareContext = prepareContext,
+                        turnStarted = turnStarted,
+                        runtimeSystemPrompt = listOfNotNull(runtimeSystemPrompt, goalContinuation?.prompt, goalContinuation?.imageReviewPrompt, agentHandoff,
+                            taskQuestions.pendingQuestion?.let { question ->
+                                "Question ${question.toolCallId} is still awaiting the user's real answer. " +
+                                    "Continue useful work that does not depend on that answer. Never assume a choice or repeat the question. " +
+                                    "When all remaining work depends on it, give a brief progress update without tool calls; the app keeps the task alive while waiting."
+                            }).joinToString("\n").ifBlank { null },
+                        permissionMode = currentPermissionMode(),
+                        currentPermissionMode = currentPermissionMode,
+                        appendNewMessage = newMessage && !continuePublishedDispatch,
+                        automaticGoalFollowup = goalContinuation != null && newMessage && !continuePublishedDispatch,
+                        imageReviewInput = imageReviewInput,
+                        allowHostedImageGeneration = goalContinuation?.awaitingImageReview != true,
+                        readOnly = readOnly,
+                    )
+                }
                 val completed = if (steering != null && consumeSteering != null && !model.isDedicatedImageModel()) {
                     steering.runRequest(request)
                 } else {
@@ -414,12 +613,29 @@ class GenerationLoop(
 
                 val needsQuestionFollowup = openTaskQuestions()
 
-                val toolCalls = messages.last().getTools().filter { !it.isExecuted }
+                val toolCalls = messages.last().getTools().filter { it.agentWorkerName() == null && !it.isExecuted }
                 if (toolCalls.isEmpty()) {
                     // After acknowledging a fresh question, give the model one opportunity
                     // to plan independent work. A final progress update then idles locally.
                     if (needsQuestionFollowup) { stepIndex++; continue }
                     if (waitForTaskAnswer()) { stepIndex = 0; continue }
+                    if (goalContinuation != null) {
+                        val reply = messages.last()
+                        val round = goalContinuation.finishRound(reply.withoutAgentAnnouncement())
+                        messages = messages.dropLast(1) + withoutGoalMarker(reply)
+                        publish(GenerationChunk.Messages(messages, goalRound = round))
+                        when (round.status) {
+                            ChatGoalStatus.RUNNING -> {
+                                continueGoalInNewMessage = true
+                                stepIndex++
+                                continue
+                            }
+                            ChatGoalStatus.COMPLETED ->
+                                onTaskCompleted?.invoke(requestRevision)
+                            else -> Unit
+                        }
+                        break
+                    }
                     // Only a final reply finishes the task. Approval waits, limits and errors do not.
                     onTaskCompleted?.invoke(requestRevision)
                     break
@@ -536,10 +752,11 @@ class GenerationLoop(
                     else -> {
                         // Auto or Approved - execute the tool
                         runCatching {
-                            val toolDef = tools.find { toolDef -> toolDef.name == tool.toolName }
+                            val toolDef = automaticAgentTool?.takeIf { it.name == tool.toolName && automaticAgentRequest() != null }
+                                ?: tools.find { toolDef -> toolDef.name == tool.toolName }
                             if (toolDef == null) {
                                 executedTools += tool.copy(output = listOf(unknownToolResult(
-                                    tool.toolName, (deferredMcp?.requestTools(messages) ?: tools).map { it.name },
+                                    tool.toolName, requestTools().map { it.name },
                                 )))
                                 return@runCatching
                             }
@@ -547,6 +764,16 @@ class GenerationLoop(
                                 json.parseToJsonElement(tool.input.ifBlank { "{}" })
                             }.getOrElse {
                                 error("Invalid tool arguments JSON for ${tool.toolName}: ${it.message}")
+                            }
+                            val imageRejection = goalContinuation?.imageRequestRejection(
+                                toolDef.name, args, steering?.snapshotRevision() ?: 0L,
+                            )
+                            if (imageRejection != null) {
+                                executedTools += tool.copy(output = listOf(UIMessagePart.Text(buildJsonObject {
+                                    put("status", JsonPrimitive("skipped"))
+                                    put("message", JsonPrimitive(imageRejection))
+                                }.toString())))
+                                return@runCatching
                             }
                             Log.i(TAG, "generateText: executing tool ${toolDef.name}")
                             if (tool.approvalState is ToolApprovalState.Approved && conversationId != null) {
@@ -588,6 +815,7 @@ class GenerationLoop(
                     // Commit each completed effect before another tool or instruction can run.
                     // Previously a late cancellation could erase an earlier successful action.
                     val completedTool = executedTools.last()
+                    goalContinuation?.recordImageToolResult(completedTool)
                     val lastMessage = messages.last()
                     val updatedParts = lastMessage.parts.map { part ->
                         if (part is UIMessagePart.Tool && part.toolCallId == completedTool.toolCallId) completedTool else part
@@ -650,14 +878,26 @@ class GenerationLoop(
         preserveCompactedHistory: Boolean = false,
         runtimeSystemPrompt: String? = null,
         appendNewMessage: Boolean = false,
+        automaticGoalFollowup: Boolean = false,
+        imageReviewInput: UIMessage? = null,
+        allowHostedImageGeneration: Boolean = true,
+        readOnly: Boolean = false,
         permissionMode: AndroidControlPermissionMode = assistant.androidControlPermissionMode,
         currentPermissionMode: () -> AndroidControlPermissionMode = { permissionMode },
+        turnStarted: ZonedDateTime,
     ) {
         val preparationBegan = System.nanoTime()
+        val dispatch = messages.lastOrNull()?.takeIf { !appendNewMessage && it.isAgentDispatchOnly() }
+        val history = (if (dispatch == null) messages else messages.dropLast(1)).mapNotNull { message ->
+            if (message.parts.none { it.isAgentWorkerTool() }) message
+            else message.copy(parts = message.parts.filterNot { it.isAgentWorkerTool() })
+                .takeIf { it.parts.isNotEmpty() }
+        }
+        val providerHistory = if (imageReviewInput == null) history else history.withoutAssistantImagesForGoalReview()
         // Reuse each generated guidance block for both the request and local counts.
         val toolSystemPrompts = mutableListOf<Pair<String, String>>()
         val otherSystemPrompts = mutableListOf<String>()
-        val internalMessages = buildList {
+        val transformedMessages = buildList {
             val system = buildString {
                 val effectiveSystemPrompt =
                     if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
@@ -712,12 +952,22 @@ class GenerationLoop(
                     otherSystemPrompts += runtimeSystemPrompt
                     append(runtimeSystemPrompt)
                 }
+                if (dispatch != null) {
+                    appendLine()
+                    val dispatchPrompt = "The user has already seen your subagent assignments. Continue with the requested work and results without repeating that dispatch announcement."
+                    otherSystemPrompts += dispatchPrompt
+                    append(dispatchPrompt)
+                }
             }
             if (system.isNotBlank()) {
                 add(UIMessage.system(prompt = system).copy(isSynthetic = true))
             }
             // Automatic compaction summarizes before any count-based dropping can discard facts.
-            addAll(messages.limitContext(if (prepareContext != null || preserveCompactedHistory) 0 else assistant.contextMessageLimit))
+            addAll(providerHistory.limitContext(if (prepareContext != null || preserveCompactedHistory) 0 else assistant.contextMessageLimit))
+            if (imageReviewInput == null && automaticGoalFollowup && messages.lastOrNull()?.role == MessageRole.ASSISTANT) {
+                add(UIMessage.user("Continue the current goal from the progress and tool results already recorded.")
+                    .copy(isSynthetic = true))
+            }
         }.transforms(
             transformers = transformers,
             context = context,
@@ -727,6 +977,10 @@ class GenerationLoop(
             processingStatus = processingStatus,
             workspaceCwd = workspaceCwd,
         )
+        // Ordinary input transformers strip generated image tool outputs. The review gets only
+        // its authorized latest image as a separate request-only user attachment.
+        val internalMessages = (transformedMessages + listOfNotNull(imageReviewInput))
+            .withScheduleClock(messages, model, tools, turnStarted)
 
         if (prepareContext != null) {
             val compacted = prepareContext(messages, internalMessages, tools)
@@ -736,7 +990,10 @@ class GenerationLoop(
                     conversationSystemPrompt, conversationId, workspaceCwd, prepareContext = null,
                     preserveCompactedHistory = true, runtimeSystemPrompt = runtimeSystemPrompt,
                     appendNewMessage = appendNewMessage, permissionMode = permissionMode,
-                    currentPermissionMode = currentPermissionMode)
+                    currentPermissionMode = currentPermissionMode, turnStarted = turnStarted,
+                    automaticGoalFollowup = automaticGoalFollowup,
+                    imageReviewInput = imageReviewInput,
+                    allowHostedImageGeneration = allowHostedImageGeneration, readOnly = readOnly)
                 return
             }
         }
@@ -753,12 +1010,13 @@ class GenerationLoop(
                 addAll(assistant.customHeaders)
                 addAll(model.customHeaders)
             },
-            customBody = buildList {
+            customBody = if (readOnly) emptyList() else buildList {
                 addAll(assistant.customBodies)
                 addAll(model.customBodies)
             },
             sessionId = (conversationId ?: Uuid.random()).toString(),
-            allowHostedImageGeneration = permissionMode != AndroidControlPermissionMode.CONFIRM_CHANGES &&
+            allowHostedImageGeneration = allowHostedImageGeneration && !readOnly &&
+                permissionMode != AndroidControlPermissionMode.CONFIRM_CHANGES &&
                 tools.none { it.name == com.constx.onvyra.data.ai.tools.GENERATE_NATIVE_IMAGE_TOOL },
         )
         fun requestParams(): TextGenerationParams = params.copy(
@@ -771,8 +1029,8 @@ class GenerationLoop(
             model = model,
             toolSystemPrompts = toolSystemPrompts,
             otherSystemPrompts = otherSystemPrompts,
-            sourceMessageCount = messages.size,
-            responsePrefixTokens = if (!appendNewMessage && messages.lastOrNull()?.role == MessageRole.ASSISTANT) {
+            sourceMessageCount = providerHistory.size,
+            responsePrefixTokens = if (dispatch == null && !appendNewMessage && messages.lastOrNull()?.role == MessageRole.ASSISTANT) {
                 estimateTextTokens(renderCompressionMessage(messages.last()))
             } else 0,
             previousConfirmedContextTokens = previousConfirmedContextTokens(messages, model),
@@ -784,6 +1042,10 @@ class GenerationLoop(
         val responseBaseMessages =
             if (!appendNewMessage && messages.lastOrNull()?.role == MessageRole.ASSISTANT) {
                 messages.dropLast(1) + messages.last().copy(
+                    // Non-streaming text normally merges into the last part. Give it a separate
+                    // part so the saved announcement stays distinct from the actual answer.
+                    parts = if (dispatch != null && !stream) dispatch.parts + UIMessagePart.Text("")
+                        else messages.last().parts,
                     finishedAt = null,
                     lastRequestUsage = null,
                     requestContextUsage = requestContextUsage,

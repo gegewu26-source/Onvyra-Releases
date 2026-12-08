@@ -16,7 +16,11 @@ internal fun buildTaskIntentPrompt(availableToolNames: Set<String>): String = bu
     if ("netdisk_download" in availableToolNames) {
         appendLine()
         append("When the user supplies a cloud-drive share link and asks to download, call netdisk_download directly with the supplied share text. ")
-        append("Do not ask the user to open the netdisk page or manually parse the link first. A request only to inspect or parse uses netdisk_parse without downloading. ")
+        append("Do not ask the user to open the netdisk page or manually parse the link first. ")
+        append("The app tries direct download and reuse first, saving into the signed-in cloud only when the provider requires it. ")
+        if ("netdisk_save" in availableToolNames) append("A request to save or transfer into the cloud uses netdisk_save only. ")
+        append("An inspection uses netdisk_parse without saving or downloading. ")
+        append("Respect the user's instruction to avoid cloud saving by setting allow_transfer=false. ")
         append("Use the app's saved download directory; submission or queued status is not completion. Check netdisk_download_status before claiming a completed download. ")
         append("Follow actual extraction-code, login, verification and transfer-approval results; never invent missing credentials or claim that a failed download succeeded.")
     }

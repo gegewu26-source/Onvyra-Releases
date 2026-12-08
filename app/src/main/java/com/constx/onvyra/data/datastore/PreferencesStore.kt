@@ -34,7 +34,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.ReasoningLevel
 import com.constx.onvyra.AppScope
-import com.constx.onvyra.data.datastore.migration.BuiltinWuzhaModeMigration
+import com.constx.onvyra.data.datastore.migration.CharacterPromptModesMigration
+import com.constx.onvyra.data.datastore.migration.RemoveBuiltinWuzhaModeMigration
 import com.constx.onvyra.data.datastore.migration.LegacySearchServiceMigration
 import com.constx.onvyra.data.datastore.migration.LegacyProviderPresetMigration
 import com.constx.onvyra.data.datastore.migration.ModelPromptDefaultsMigration
@@ -83,8 +84,9 @@ private fun createSettingsDataStore(context: Context): DataStore<Preferences> {
             PreferenceStoreV4Migration(),
             LegacySearchServiceMigration(),
             LegacyProviderPresetMigration(),
-            BuiltinWuzhaModeMigration(context),
+            RemoveBuiltinWuzhaModeMigration(),
             ModelPromptDefaultsMigration(),
+            CharacterPromptModesMigration(),
         ),
         produceFile = { file },
     )
@@ -133,6 +135,8 @@ class SettingsStore internal constructor(
         val OCR_MODEL = stringPreferencesKey("ocr_model")
         val OCR_PROMPT = stringPreferencesKey("ocr_prompt")
         val COMPRESS_MODEL = stringPreferencesKey("compress_model")
+        internal val AGENT_WORKER_MODEL = stringPreferencesKey("agent_worker_model")
+        internal val AGENT_SECOND_WORKER_MODEL = stringPreferencesKey("agent_second_worker_model")
         val COMPRESS_PROMPT = stringPreferencesKey("compress_prompt")
         val AUTO_COMPRESS_CONTEXT = booleanPreferencesKey("auto_compress_context")
         val AUTO_COMPRESS_CONTEXT_TOKEN_THRESHOLD = intPreferencesKey("auto_compress_context_token_threshold")

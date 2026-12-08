@@ -3,17 +3,38 @@ package com.constx.onvyra.ui.components.message
 import org.json.JSONObject
 
 /** Runs in each video frame. Messages only control HTML media; there is no native bridge. */
-internal fun videoControlScript(token: String): String {
+internal fun videoControlScript(token: String, fitDouyin: Boolean = false): String {
     val key = JSONObject.quote(token)
     return """
         (() => {
           const key = $key;
           if (window.__rikVideo && window.__rikVideo.key === key) return;
           const state = {key, rate: 1, count: 0, confirmed: false, paused: false, playback: null};
+          if ($fitDouyin && window === window.top && location.origin === 'https://open.douyin.com' &&
+              location.pathname === '/player/video') {
+            const fitPlayer = () => {
+              if (!document.head || document.getElementById('onvyra-video-fit')) return;
+              const style = document.createElement('style');
+              style.id = 'onvyra-video-fit';
+              style.textContent = `
+                html, body, #root { width:100%; height:100%; margin:0; }
+                #root .container-mobile, #root .container-pc, #root #mse {
+                  width:100% !important; height:100% !important;
+                }
+                #mse video { object-fit:contain !important; object-position:center !important; }
+              `;
+              document.head.appendChild(style);
+            };
+            fitPlayer();
+            document.addEventListener('DOMContentLoaded', fitPlayer, {once: true});
+          }
           const children = new Map();
+          const visibleArea = media => media.clientWidth * media.clientHeight;
+          const hasSize = media => media.videoWidth > 0 && media.videoHeight > 0;
           const primary = () => Array.from(document.querySelectorAll('video, audio')).sort((a, b) =>
-            ((b.tagName === 'VIDEO' ? 100000000 : 0) + b.clientWidth * b.clientHeight) -
-            ((a.tagName === 'VIDEO' ? 100000000 : 0) + a.clientWidth * a.clientHeight))[0];
+            Number(visibleArea(b) > 0 && hasSize(b)) - Number(visibleArea(a) > 0 && hasSize(a)) ||
+            Number(b.tagName === 'VIDEO') - Number(a.tagName === 'VIDEO') ||
+            visibleArea(b) - visibleArea(a))[0];
           const localPlayback = () => {
             const media = primary();
             if (!media) return null;
@@ -24,23 +45,28 @@ internal fun videoControlScript(token: String): String {
               position: Number.isFinite(media.currentTime) ? media.currentTime : 0,
               duration, buffered, playing: !media.paused && !media.ended,
               seekable: duration > 0 && media.seekable.length > 0,
-              area: media.clientWidth * media.clientHeight, updated: Date.now()};
+              area: visibleArea(media), updated: Date.now()};
           };
-          const publish = () => {
-            const options = [localPlayback(), ...children.values()].filter(Boolean)
-              .filter(value => value.updated >= Date.now() - 10000);
-            options.sort((a, b) => (b.area || 0) - (a.area || 0) || (b.duration || 0) - (a.duration || 0));
-            state.playback = options[0] || null;
-            if (window.parent !== window) {
-              try { window.parent.postMessage({__rikVideo: key, command: 'playback', playback: state.playback}, '*'); } catch (_) {}
-            }
-          };
+          const compare = (a, b) =>
+            Number(b.area > 0 && b.width > 0 && b.height > 0) - Number(a.area > 0 && a.width > 0 && a.height > 0) ||
+            (b.area || 0) - (a.area || 0) || (b.duration || 0) - (a.duration || 0);
           const target = () => {
             let choice = {frame: null, playback: localPlayback()};
             for (const [frame, playback] of children.entries()) {
-              if (playback && (!choice.playback || (playback.area || 0) > (choice.playback.area || 0))) choice = {frame, playback};
+              if (!Array.prototype.includes.call(window.frames, frame) || playback.updated < Date.now() - 10000) {
+                children.delete(frame);
+              } else if (!choice.playback || compare(playback, choice.playback) < 0) {
+                choice = {frame, playback};
+              }
             }
             return choice;
+          };
+          state.snapshot = () => target().playback;
+          const publish = () => {
+            state.playback = state.snapshot();
+            if (window.parent !== window) {
+              try { window.parent.postMessage({__rikVideo: key, command: 'playback', playback: state.playback}, '*'); } catch (_) {}
+            }
           };
           const send = (command) => {
             for (let i = 0; i < window.frames.length; i++) {
@@ -120,7 +146,7 @@ internal fun videoControlScript(token: String): String {
           });
           document.addEventListener('loadedmetadata', () => apply('rate'), true);
           document.addEventListener('play', () => apply('rate'), true);
-          for (const event of ['loadedmetadata', 'durationchange', 'timeupdate', 'progress', 'play', 'playing', 'pause', 'ended', 'seeked']) {
+          for (const event of ['loadedmetadata', 'resize', 'emptied', 'durationchange', 'timeupdate', 'progress', 'play', 'playing', 'pause', 'ended', 'seeked']) {
             document.addEventListener(event, publish, true);
           }
           document.addEventListener('DOMContentLoaded', () => state.command('rate', state.rate), {once: true});

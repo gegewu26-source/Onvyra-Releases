@@ -11,7 +11,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -41,12 +45,18 @@ import com.constx.onvyra.data.media.VideoLink
 import com.constx.onvyra.data.media.VideoPlatform
 import com.constx.onvyra.data.media.VideoPlaybackKind
 import com.constx.onvyra.data.media.VideoPlaybackSource
+import com.constx.onvyra.data.media.VideoSeries
+import com.constx.onvyra.data.media.VideoSeriesEpisode
+import com.constx.onvyra.ui.components.message.ChatVideoPlaybackRetention
 import com.constx.onvyra.ui.components.message.InlineVideoPreview
+import com.constx.onvyra.ui.components.message.LocalChatVideoPlaybackRetention
+import com.constx.onvyra.ui.components.message.RetainedVideoSelection
 import org.hamcrest.Matcher
 import org.hamcrest.Matchers.allOf
 import org.hamcrest.Matchers.equalTo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -56,6 +66,7 @@ import org.junit.runner.RunWith
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /** Real Android decoder and cross-origin WebView tests, independent of public video services. */
@@ -196,6 +207,102 @@ class InlineVideoPreviewTest {
             compose.runOnIdle { runBlocking { scroll.scrollTo(scroll.maxValue) } }
             compose.waitUntil(10_000) { readMain { !player.playWhenReady } }
             assertFalse(readMain { player.isPlaying })
+        }
+    }
+
+    @Test
+    fun recycledCardKeepsPausedPlayerOnlyWithinTheSameConversation() {
+        VideoFixtureServer().use { server ->
+            val showCard = mutableStateOf(true)
+            val conversation = mutableStateOf("first")
+            val resolutions = AtomicInteger()
+            val link = VideoLink("${server.url}/clip.mp4", VideoPlatform.DIRECT)
+            compose.setContent {
+                MaterialExpressiveTheme {
+                    key(conversation.value) {
+                        val playback = remember { ChatVideoPlaybackRetention() }
+                        DisposableEffect(playback) { onDispose { playback.close() } }
+                        CompositionLocalProvider(LocalChatVideoPlaybackRetention provides playback) {
+                            if (showCard.value) InlineVideoPreview(
+                                link,
+                                playbackId = "fixture-card",
+                                retentionSelection = { RetainedVideoSelection(link.url, null, null, null) },
+                                resolveVideo = { _, _ ->
+                                    resolutions.incrementAndGet()
+                                    directSource(server)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            val firstView = awaitNativePlayer()
+            val player = readMain { requireNotNull(firstView.player) as ExoPlayer }
+            awaitReady(player)
+            compose.onNodeWithTag("video-play").performClick()
+            compose.waitUntil(15_000) { readMain { player.isPlaying && player.currentPosition > 100 } }
+            val previousPosition = readMain { player.currentPosition }
+
+            compose.runOnIdle { showCard.value = false }
+            compose.waitUntil(10_000) { readMain { firstView.player == null && !player.playWhenReady } }
+            compose.runOnIdle { showCard.value = true }
+            val restored = awaitNativePlayer()
+            assertSame(player, readMain { restored.player })
+            assertFalse(readMain { player.playWhenReady })
+            assertTrue(readMain { player.currentPosition >= previousPosition })
+            assertTrue(readMain { player.bufferedPosition > player.currentPosition })
+            assertEquals(1, resolutions.get())
+
+            compose.runOnIdle {
+                showCard.value = false
+                conversation.value = "second"
+            }
+            compose.waitForIdle()
+            compose.runOnIdle { showCard.value = true }
+            val fresh = awaitNativePlayer()
+            assertNotSame(player, readMain { fresh.player })
+            assertEquals(2, resolutions.get())
+        }
+    }
+
+    @Test
+    fun aPartialDirectoryShowsRetryAndLetsTheUserPickNewlyLoadedEpisodes() {
+        VideoFixtureServer().use { server ->
+            val refreshes = AtomicInteger()
+            val clip = "${server.url}/clip.mp4"
+            val first = VideoSeriesEpisode(1, clip)
+            val second = VideoSeriesEpisode(2, clip)
+            val seed = VideoSeries("fixture", "测试短剧", 1, listOf(first), "${server.url}/directory")
+            val requestedEpisode = AtomicInteger()
+            compose.setContent {
+                MaterialExpressiveTheme {
+                    InlineVideoPreview(
+                        VideoLink(clip, VideoPlatform.DIRECT),
+                        resolveVideo = { _, _ -> directSource(server).copy(series = seed) },
+                        resolveSeriesEpisode = { episode ->
+                            requestedEpisode.set(episode.number)
+                            directSource(server)
+                        },
+                        refreshSeriesDirectory = {
+                            if (refreshes.incrementAndGet() == 1) null
+                            else seed.copy(episodes = listOf(first, second), directoryUrl = null)
+                        },
+                    )
+                }
+            }
+            val native = awaitNativePlayer()
+            awaitReady(readMain { requireNotNull(native.player) as ExoPlayer })
+            compose.waitUntil(10_000) { refreshes.get() == 1 }
+            showControls()
+            compose.onNodeWithTag("video-episode").performClick()
+            compose.onNodeWithTag("video-episode-1").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("重试加载剧集").performScrollTo().performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithTag("video-episode-2").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("video-episode-2").performScrollTo().performClick()
+            compose.waitUntil(10_000) { requestedEpisode.get() == 2 }
+            assertEquals(2, refreshes.get())
         }
     }
 

@@ -84,9 +84,44 @@ internal class SegmentDownloader(
     private val cooldownGroups = ConcurrentHashMap<Long, String>()
     private val sharedBackpressure = ConcurrentHashMap<Long, Boolean>()
     private val cooldowns = SourceCooldowns()
-    private val retryAfterBySource = ConcurrentHashMap<Pair<Long, String>, Long>()
+    private val retryNotBeforeBySource = ConcurrentHashMap<Pair<Long, String>, Long>()
 
-    internal fun takeRetryAfterMs(taskId: Long, url: String): Long? = retryAfterBySource.remove(taskId to url)
+    internal fun retryAfterRemainingMs(taskId: Long, url: String): Long? {
+        val key = taskId to url
+        val deadline = retryNotBeforeBySource[key] ?: return null
+        val remaining = deadline - System.nanoTime()
+        if (remaining > 0L) return (remaining + 999_999L) / 1_000_000L
+        retryNotBeforeBySource.remove(key, deadline)
+        return null
+    }
+
+    private suspend fun awaitRangeRetryWindow(taskId: Long, url: String): SegmentResult? {
+        while (taskId !in cancelledSegmentTasks) {
+            val remaining = retryAfterRemainingMs(taskId, url) ?: return null
+            if (remaining > MAX_AUTOMATIC_PROBE_WAIT_MS) return SegmentResult.THROTTLED
+            // Another worker can extend the deadline while this range is waiting.
+            delay(minOf(remaining, 200L))
+        }
+        return SegmentResult.FAILED
+    }
+
+    private fun rememberRetryAfter(taskId: Long, url: String, retryAfterMs: Long) {
+        retryAfterByTask.merge(taskId, retryAfterMs, ::maxOf)
+        val deadline = System.nanoTime() + retryAfterMs * 1_000_000L
+        // One segment can receive a shorter hint while another already has a
+        // longer one. All workers must see the latest not-before time.
+        retryNotBeforeBySource.merge(taskId to url, deadline, ::maxOf)
+    }
+
+    private fun recordSegmentThrottle(taskId: Long, url: String, retryAfterHeader: String?): SegmentResult {
+        val retryAfter = parseRetryAfter(retryAfterHeader)
+        if (retryAfter != null) rememberRetryAfter(taskId, url, retryAfter)
+        cooldownGroups[taskId]?.let { group ->
+            cooldowns.defer(url, group, retryAfter ?: 1_000L,
+                sharedBackpressure[taskId] != false, telemetry[taskId]?.connections ?: 1)
+        }
+        return SegmentResult.THROTTLED
+    }
 
     internal fun attachTelemetry(taskId: Long, details: TaskTelemetry, group: String? = null, recoverConcurrency: Boolean = true) {
         telemetry[taskId] = details
@@ -242,7 +277,8 @@ internal class SegmentDownloader(
         telemetry.remove(taskId)
         cooldownGroups.remove(taskId)
         sharedBackpressure.remove(taskId)
-        retryAfterBySource.keys.removeAll { it.first == taskId }
+        retryAfterByTask.remove(taskId)
+        retryNotBeforeBySource.keys.removeAll { it.first == taskId }
     }
 
     companion object {
@@ -899,8 +935,7 @@ internal class SegmentDownloader(
         // failTask() may run while this worker is waiting for the redirect
         // learner. Recheck before creating a Call so cancellation cannot race
         // past an unregistered request.
-        if (taskId in cancelledSegmentTasks) return SegmentResult.FAILED
-        if (taskId in cancelledSegmentTasks) return SegmentResult.FAILED
+        awaitRangeRetryWindow(taskId, url)?.let { return it }
         val target = urlFor(taskId, url)
         val req = Request.Builder()
             .url(target)
@@ -914,11 +949,18 @@ internal class SegmentDownloader(
         val sourceLease = try {
             cooldownGroups[taskId]?.let { cooldowns.acquire(url, it, sharedBackpressure[taskId] != false) }
         } catch (deferred: SourceCooldownDeferred) {
-            retryAfterByTask[taskId] = deferred.retryAfterMs
-            retryAfterBySource[taskId to url] = deferred.retryAfterMs
+            rememberRetryAfter(taskId, url, deferred.retryAfterMs)
             return SegmentResult.THROTTLED
         }
-        if (taskId in cancelledSegmentTasks) { sourceLease?.release(); return SegmentResult.FAILED }
+        try {
+            awaitRangeRetryWindow(taskId, url)?.let {
+                sourceLease?.release()
+                return it
+            }
+        } catch (cancelled: CancellationException) {
+            sourceLease?.release()
+            throw cancelled
+        }
         val call = client.newCall(req)
         activeCalls.getOrPut(taskId) { ConcurrentHashMap.newKeySet() }.add(call)
         onCallStarted?.invoke(call)
@@ -931,7 +973,7 @@ internal class SegmentDownloader(
                     val finalUrl = resp.request.url.toString()
                     learnResolvedUrl(taskId, url, finalUrl)
                 }
-                if (resp.header("Content-Type").orEmpty().contains("text/html", true)) {
+                if (resp.isSuccessful && resp.header("Content-Type").orEmpty().contains("text/html", true)) {
                     forgetResolvedUrl(taskId, url)
                     return@use SegmentResult.FAILED
                 }
@@ -939,16 +981,7 @@ internal class SegmentDownloader(
                 // must not postpone the other ranges after the final URL is known.
                 if (isFirstRequest) gate.complete(Unit)
                 when (val code = resp.code) {
-                    429, 503 -> {
-                        // 服务器说了"多久之后再来"就听它的：盲目退避要么继续被拒，要么白等。
-                        val retryAfter = parseRetryAfter(resp.header("Retry-After"))
-                        retryAfter?.let { retryAfterByTask[taskId] = it; retryAfterBySource[taskId to url] = it }
-                        cooldownGroups[taskId]?.let { group ->
-                            cooldowns.defer(url, group, retryAfter ?: 1_000L,
-                                sharedBackpressure[taskId] != false, telemetry[taskId]?.connections ?: 1)
-                        }
-                        SegmentResult.THROTTLED
-                    }
+                    429, 503 -> recordSegmentThrottle(taskId, url, resp.header("Retry-After"))
                     206 -> {
                         val crStart = parseContentRangeStart(resp.header("Content-Range"))
                         // 【必须能解析】旧实现只拦"解析成功但偏移不对"，解析失败（null）时
@@ -1253,6 +1286,7 @@ internal class SegmentDownloader(
         if (existing >= expected) return SegmentResult.OK
         val from = start + existing
         telemetry[taskId]?.phase(TransferPhase.TRANSFERRING)
+        awaitRangeRetryWindow(taskId, url)?.let { return it }
 
         // 优先用已学习到的重定向终址；没有就先用原始 URL（这一次会跟 302，并把终址记下来）。
         val target = urlFor(taskId, url)
@@ -1278,14 +1312,14 @@ internal class SegmentDownloader(
                     val finalUrl = resp.request.url.toString()
                     learnResolvedUrl(taskId, url, finalUrl)
                 }
-                if (resp.header("Content-Type").orEmpty().contains("text/html", true)) {
+                if (resp.isSuccessful && resp.header("Content-Type").orEmpty().contains("text/html", true)) {
                     // 网页错误页常见于「签名直链已过期/被拦截」→ 遗忘终址，
                     // 让下一次尝试回到原始 URL 重新解析，而不是抱着失效地址反复撞。
                     forgetResolvedUrl(taskId, url)
                     return@use SegmentResult.FAILED
                 }
                 when (val code = resp.code) {
-                    429, 503 -> SegmentResult.THROTTLED
+                    429, 503 -> recordSegmentThrottle(taskId, url, resp.header("Retry-After"))
                     206 -> {
                         // 【P0-2 配套】强校验 Content-Range：服务器返回的区间必须正好是我们请求的起点。
                         // 若不符（代理/网关篡改、命中其它对象、CDN 返回了别的区间），

@@ -56,6 +56,31 @@ class Baidu115AliNetDiskProviderTest {
         assertTrue(service.requests.none { it.url.encodedPath.contains("transfer") || it.url.encodedPath.contains("create") })
     }
 
+    @Test fun unrecognizedProviderFailuresNeverTriggerAutomaticCloudWrites() = runBlocking {
+        val baidu = Service { request ->
+            check(request.url.encodedPath == "/share/tplconfig")
+            """{"errno":987,"errmsg":"temporary problem"}"""
+        }
+        val pan115 = Service { request ->
+            check(request.url.encodedPath == "/share/downurl")
+            """{"state":false,"errno":987,"error":"temporary problem"}"""
+        }
+        try {
+            BaiduNetDiskProvider(baidu.http).resolve(session(NetDiskPlatform.BAIDU, true), file, "BDUSS=account")
+            fail("An unknown provider failure must be reported")
+        } catch (error: NetDiskException) {
+            assertEquals("provider_error", error.reason)
+        }
+        try {
+            Pan115NetDiskProvider(pan115.http).resolve(session(NetDiskPlatform.PAN115, true), file, "UID=x")
+            fail("An unknown provider failure must be reported")
+        } catch (error: NetDiskException) {
+            assertEquals("provider_error", error.reason)
+        }
+        assertTrue(baidu.requests.single().method == "GET")
+        assertTrue(pan115.requests.single().method == "GET")
+    }
+
     @Test fun baiduApprovedTransferRetainsOneDirectoryAndCopyAcrossDownloadRetries() = runBlocking {
         var directory = ""
         val service = Service { r -> when (r.url.encodedPath) {

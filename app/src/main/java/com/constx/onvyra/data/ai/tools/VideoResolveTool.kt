@@ -14,6 +14,11 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.ui.UIMessagePart
 import com.constx.onvyra.data.media.VideoPlaybackKind
 import com.constx.onvyra.data.media.VideoPlaybackSource
+import com.constx.onvyra.data.media.DouyinPublicVideoUnavailableException
+import com.constx.onvyra.data.media.DouyinSeriesUnavailableException
+import com.constx.onvyra.data.media.DouyinStreamException
+import com.constx.onvyra.data.media.XiaohongshuVideoUnavailableException
+import com.constx.onvyra.data.media.extractVideoLinks
 import com.constx.onvyra.data.media.MovieContentType
 import com.constx.onvyra.data.media.hasNonWorkLabel
 import com.constx.onvyra.data.media.verifiesMovieContentType
@@ -35,19 +40,23 @@ internal fun createVideoResolveTool(resolveVideo: suspend (String) -> VideoPlayb
         Pass content_type=anime, film or series when resolving a candidate for a requested full work.
         Commentary, trailers and mixes will not be accepted as that work; unknown type stays unverified.
         For a webpage found through ordinary web search, inspect it with web_fetch when needed and pass its actual video URL.
-        This tool does not search by title. Do not pass a search-results page, a guessed URL or an entire playlist.
-        Public Bilibili, Douyin, YouTube and other supported video pages may resolve; platforms can reject
+        This tool does not search by title. Use the exact shared video or episode URL. If it provides a public
+        episode directory, the app can expose only its confirmed episodes and the current episode.
+        Public Bilibili, Douyin, Xiaohongshu and other supported video pages may resolve; platforms can reject
         unavailable, region-restricted, private, login-only, subscription-only or DRM content. Do not bypass these.
         Returns type=video_preview, status=ready, original_url, title, playable=true and a local playback_id on success.
-        The app automatically displays the inline player from this result. The playback_id is local UI metadata,
+        Only a direct original media stream can make a native playback card. Embedded platform players, post pages
+        and watermarked download variants do not count as a playable result. The playback_id is local UI metadata,
         not a download link. Signed playback URLs, session cookies and private headers are not returned to you.
-        Results include duration_seconds when known. Compare the returned title and duration with the request:
+        Results include duration_seconds when known. A listed_episode_count counts directory entries, not
+        verified playable streams; each episode is resolved when selected. Compare title and duration with the request:
         distinguish a full film/episode from a trailer, excerpt, commentary or title-only information page.
         Resolving one playable clip does not prove that a complete film is available. Do not infer completeness
         from the search title alone; if uncertain, label it accurately or continue looking for the requested version.
         On success, tell the user that the player is displayed and cite original_url. Never invent a playback URL,
         never repeat playback_id to the user, and do not claim that every frame or the full film was watched.
-        On error, try a different real public source when appropriate, then describe the limitation accurately.
+        When the user shares a specific post, keep that exact video and report if its original stream is unavailable.
+        For a title search, try a different real public source when appropriate.
     """.trimIndent(),
     parameters = {
         InputSchema.Obj(
@@ -70,9 +79,14 @@ internal fun createVideoResolveTool(resolveVideo: suspend (String) -> VideoPlayb
                 A built-in video_resolve tool can display a video player directly in this conversation.
                 For a video requested by title or catalog identifier, prefer video_search. Use available web search
                 after catalog attempts fail to find a real public source, inspect the specific video page if necessary, then call video_resolve
-                before claiming it can be played here. If the user already supplied a video URL, resolve it directly.
+                before claiming it can be played here. If the user sends only a recognized video URL or copied platform
+                share text, treat it as a request to open that video. Call video_resolve with the exact pasted link,
+                including a Bilibili, Douyin or Xiaohongshu short link, before replying. Do the same when the user explicitly asks
+                to play or resolve a supplied link. Follow other explicit requests about the link as written.
                 A ready video_preview tool result is rendered automatically in the chat; do not echo its playback_id,
                 invent a player URL, or ask the user to copy a signed stream link. Cite the original webpage instead.
+                Only the direct media plays in Onvyra. Do not replace an unavailable original video with its platform
+                player, a link card, a screenshot of the page, or a different post.
                 Check the returned title and duration_seconds when distinguishing full films from clips or trailers;
                 never call an excerpt a full film merely because it resolved successfully. If uncertain, say so.
                 Preserve an anime/series/film request in content_type when resolving its webpage candidate.
@@ -93,15 +107,18 @@ internal fun createVideoResolveTool(resolveVideo: suspend (String) -> VideoPlayb
             val value = params["url"] as? JsonPrimitive ?: throw InvalidVideoUrlException()
             if (!value.isString || value.content.length > 4_096) throw InvalidVideoUrlException()
             val requested = value.content.trim()
-            val url = requested.toHttpUrlOrNull()?.takeIf { it.username.isEmpty() && it.password.isEmpty() }
+            val url = (extractVideoLinks(requested).singleOrNull()?.url?.toHttpUrlOrNull()
+                ?: requested.takeUnless { it.any(Char::isWhitespace) }?.toHttpUrlOrNull())
+                ?.takeIf { it.username.isEmpty() && it.password.isEmpty() }
                 ?: throw InvalidVideoUrlException()
             originalUrl = url.toString()
             com.constx.onvyra.security.PrivateMediaAccess.requireAllowed(url = originalUrl)
             val source = resolveVideo(originalUrl)
             com.constx.onvyra.security.PrivateMediaAccess.requireAllowed(url = originalUrl)
             com.constx.onvyra.security.PrivateMediaAccess.requireAllowed(url = source.url)
-            require(source.kind == VideoPlaybackKind.DIRECT && validMediaUrl(source.url) &&
-                (source.audioUrl == null || validMediaUrl(source.audioUrl))) { "No resolved media stream" }
+            val direct = source.kind == VideoPlaybackKind.DIRECT && validMediaUrl(source.url) &&
+                (source.audioUrl == null || validMediaUrl(source.audioUrl))
+            require(direct) { "No direct video stream" }
             if (contentType != MovieContentType.GENERAL_VIDEO && hasNonWorkLabel(source.title.orEmpty()))
                 throw VideoContentMismatchException()
             val success = buildVideoPreviewSuccess(originalUrl, source, videoPreviewCache)
@@ -120,9 +137,17 @@ internal fun createVideoResolveTool(resolveVideo: suspend (String) -> VideoPlayb
             buildVideoPreviewFailure(originalUrl, "invalid_arguments", "请提供有效的 content_type：anime、film、series 或 general_video。")
         } catch (error: VideoContentMismatchException) {
             buildVideoPreviewFailure(originalUrl, "content_mismatch", "该来源标注为解说、预告或剪辑，不能作为所请求的动漫、电影或剧集正片；请继续查找其他真实来源。")
+        } catch (_: DouyinPublicVideoUnavailableException) {
+            buildVideoPreviewFailure(originalUrl, "douyin_video_unavailable", "这条抖音视频暂未公开可直接播放的原始流。")
+        } catch (_: DouyinSeriesUnavailableException) {
+            buildVideoPreviewFailure(originalUrl, "douyin_series_unavailable", "暂时未取得抖音公开剧集目录。")
+        } catch (_: DouyinStreamException) {
+            buildVideoPreviewFailure(originalUrl, "douyin_stream_unavailable", "暂时未取得可直接播放的抖音原始视频流。")
+        } catch (error: XiaohongshuVideoUnavailableException) {
+            buildVideoPreviewFailure(originalUrl, "xiaohongshu_video_unavailable", error.message ?: "小红书原始视频暂不可用。")
         } catch (error: Exception) {
             // Error messages can include signed URLs or upstream session state. Never echo them to the model.
-            buildVideoPreviewFailure(originalUrl, "extraction_failed", "未取得可播放的视频。来源可能已失效，或需要原平台验证、登录、会员权限；请尝试其他公开来源。")
+            buildVideoPreviewFailure(originalUrl, "extraction_failed", "未取得可直接播放的原始视频流。")
         }
         listOf(UIMessagePart.Text(payload.toString()))
     },
@@ -141,6 +166,7 @@ internal fun buildVideoPreviewSuccess(
     source: VideoPlaybackSource,
     cache: ResolvedVideoPreviewCache = videoPreviewCache,
 ): JsonObject {
+    require(source.kind == VideoPlaybackKind.DIRECT) { "Only direct video streams can be cached for chat playback" }
     com.constx.onvyra.security.PrivateMediaAccess.requireAllowed(url = originalUrl)
     com.constx.onvyra.security.PrivateMediaAccess.requireAllowed(url = source.url)
     val playbackId = cache.put(source, originalUrl)
@@ -151,6 +177,11 @@ internal fun buildVideoPreviewSuccess(
         put("title", source.title?.take(512).orEmpty())
         put("playback_id", playbackId)
         put("playable", true)
+        source.series?.let { series ->
+            put("current_episode", series.currentEpisode)
+            put("listed_episode_count", series.episodes.size)
+            series.title?.take(200)?.let { put("series_title", it) }
+        }
         source.durationSeconds?.takeIf { it.isFinite() && it > 0 }?.let { put("duration_seconds", it) }
     }
 }

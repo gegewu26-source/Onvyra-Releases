@@ -47,6 +47,7 @@ import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Tools
 import com.constx.onvyra.R
+import com.constx.onvyra.data.ai.agentWorkerName
 import com.constx.onvyra.data.model.Assistant
 import com.constx.onvyra.data.model.isAwaitingTaskAnswer
 import com.constx.onvyra.data.ai.tools.local.parseAskUserQuestions
@@ -98,6 +99,8 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     assistant: Assistant? = null,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    titleOverride: String? = null,
+    showWorkerName: Boolean = true,
 ) {
     // ask_user 是交互式问答流程, 不走注册式渲染框架
     if (tool.toolName == ASK_USER_TOOL_NAME) {
@@ -157,8 +160,10 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
             }
         },
         label = {
+            val title = titleOverride ?: renderer.title(context)
+            val workerName = if (showWorkerName) tool.agentWorkerName() else null
             Text(
-                text = renderer.title(context),
+                text = workerName?.let { "$it · $title" } ?: title,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.shimmer(isLoading = loading),
@@ -285,6 +290,9 @@ private fun ChainOfThoughtScope.AskUserToolStep(
     val multiAnswers = remember { mutableStateMapOf<String, Set<String>>() }
 
     val firstQuestion = questions.firstOrNull()?.question ?: "..."
+    val questionTitle = if (questions.size <= 1) firstQuestion else stringResource(
+        R.string.chat_message_tool_ask_questions, questions.size,
+    )
 
     var expanded by remember { mutableStateOf(true) }
 
@@ -305,10 +313,7 @@ private fun ChainOfThoughtScope.AskUserToolStep(
         },
         label = {
             Text(
-                text = if (questions.size <= 1) firstQuestion else stringResource(
-                    R.string.chat_message_tool_ask_questions,
-                    questions.size
-                ),
+                text = tool.agentWorkerName()?.let { "$it · $questionTitle" } ?: questionTitle,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.shimmer(isLoading = loading),

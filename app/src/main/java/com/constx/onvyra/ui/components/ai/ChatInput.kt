@@ -53,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +66,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -76,6 +79,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import me.rerere.ui.toast.ToastType
@@ -100,6 +104,7 @@ import com.constx.onvyra.data.datastore.findProvider
 import com.constx.onvyra.data.datastore.getQuickMessagesOfAssistant
 import com.constx.onvyra.data.files.FilesManager
 import com.constx.onvyra.data.model.Assistant
+import com.constx.onvyra.data.model.ChatCommand
 import com.constx.onvyra.data.model.QuickMessage
 import com.constx.onvyra.service.MessageQueueState
 import com.constx.onvyra.service.QueuedMessage
@@ -121,6 +126,7 @@ import kotlin.time.Duration.Companion.seconds
 import com.constx.onvyra.ui.pages.chat.VoicePhase
 import com.constx.onvyra.ui.pages.chat.VoiceSessionState
 import kotlin.uuid.Uuid
+import kotlin.math.roundToInt
 
 internal enum class ChatComposerAction { SEND, STOP }
 
@@ -129,7 +135,7 @@ internal fun chatComposerAction(loading: Boolean, empty: Boolean): ChatComposerA
     if (loading && empty) ChatComposerAction.STOP else ChatComposerAction.SEND
 
 @Composable
-fun ChatInput(
+internal fun ChatInput(
     state: ChatInputState,
     loading: Boolean,
     settings: Settings,
@@ -140,6 +146,9 @@ fun ChatInput(
     onUpdateSearchMode: (SearchMode) -> Unit,
     modifier: Modifier = Modifier,
     completionProviders: List<ChatCompletionProvider> = emptyList(),
+    slashCommandsEnabled: Boolean,
+    agentAvailable: Boolean,
+    onSlashCommandSelected: (ChatCommand) -> Unit,
     onUpdateChatModel: (Model) -> Unit,
     onUpdateAssistant: ((Assistant) -> Assistant) -> Unit,
     onUpdateSearchService: (Int) -> Unit,
@@ -291,6 +300,9 @@ fun ChatInput(
                         state = state,
                         assistant = assistant,
                         completionProviders = completionProviders,
+                        slashCommandsEnabled = slashCommandsEnabled,
+                        agentAvailable = agentAvailable,
+                        onSlashCommandSelected = onSlashCommandSelected,
                         onSendMessage = { sendMessage() },
                     )
 
@@ -504,6 +516,9 @@ private fun TextInputRow(
     state: ChatInputState,
     assistant: Assistant,
     completionProviders: List<ChatCompletionProvider>,
+    slashCommandsEnabled: Boolean,
+    agentAvailable: Boolean,
+    onSlashCommandSelected: (ChatCommand) -> Unit,
     onSendMessage: () -> Unit,
 ) {
     val settings = LocalSettings.current
@@ -617,7 +632,27 @@ private fun TextInputRow(
             }
         }
 
-        completionList?.takeIf { it.items.isNotEmpty() }?.let { list ->
+        val slashActive = slashCommandsEnabled && isFocused && !isFullScreen
+        val slashShortcut = if (slashActive) {
+            typedChatSlashShortcut(state.textContent.text, state.textContent.selection)
+        } else {
+            null
+        }
+        LaunchedEffect(slashShortcut, agentAvailable) {
+            val shortcut = slashShortcut ?: return@LaunchedEffect
+            if (shortcut.command == ChatCommand.AGENT && !agentAvailable) return@LaunchedEffect
+            // Do not consume an earlier suggestion if the text or selection already changed.
+            if (typedChatSlashShortcut(state.textContent.text, state.textContent.selection) != shortcut) return@LaunchedEffect
+            state.consumeChatSlashToken(shortcut.tokenEnd)
+            onSlashCommandSelected(shortcut.command)
+        }
+
+        val slashMenu = if (slashActive) {
+            chatSlashMenu(state.textContent.text, state.textContent.selection)
+        } else {
+            null
+        }
+        completionList?.takeIf { slashMenu == null && it.items.isNotEmpty() }?.let { list ->
             CompletionPopup(
                 completionList = list,
                 onItemClick = { item ->
@@ -627,56 +662,79 @@ private fun TextInputRow(
             )
         }
 
-        TextField(
-            state = state.textContent,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("chat_input")
-                .contentReceiver(receiveContentListener)
-                .onFocusChanged {
-                    isFocused = it.isFocused
+        var anchorSize by remember { mutableStateOf(IntSize.Zero) }
+        var anchorTop by remember { mutableIntStateOf(0) }
+        var slashDismissed by remember(slashMenu) { mutableStateOf(false) }
+        Box(
+            Modifier.fillMaxWidth().onGloballyPositioned { bounds ->
+                anchorSize = bounds.size
+                anchorTop = bounds.positionInWindow().y.roundToInt()
+            },
+        ) {
+            TextField(
+                state = state.textContent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chat_input")
+                    .contentReceiver(receiveContentListener)
+                    .onFocusChanged {
+                        isFocused = it.isFocused
+                    },
+                shape = MaterialTheme.shapes.largeIncreased,
+                placeholder = {
+                    Text(stringResource(R.string.chat_input_placeholder))
                 },
-            shape = MaterialTheme.shapes.largeIncreased,
-            placeholder = {
-                Text(stringResource(R.string.chat_input_placeholder))
-            },
-            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.Sentences,
-                imeAction = if (settings.displaySetting.sendOnEnter) ImeAction.Send else ImeAction.Default
-            ),
-            onKeyboardAction = {
-                if (settings.displaySetting.sendOnEnter && !state.isEmpty()) {
-                    onSendMessage()
-                }
-            },
-            colors = TextFieldDefaults.colors().copy(
-                unfocusedIndicatorColor = Color.Transparent,
-                focusedIndicatorColor = Color.Transparent,
-                focusedContainerColor = Color.Transparent,
-                unfocusedContainerColor = Color.Transparent,
-            ),
-            trailingIcon = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (isFocused) {
-                        IconButton(
-                            onClick = {
-                                isFullScreen = !isFullScreen
-                            }) {
-                            Icon(HugeIcons.Fullscreen, null)
+                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    imeAction = if (settings.displaySetting.sendOnEnter) ImeAction.Send else ImeAction.Default
+                ),
+                onKeyboardAction = {
+                    if (settings.displaySetting.sendOnEnter && !state.isEmpty()) {
+                        onSendMessage()
+                    }
+                },
+                colors = TextFieldDefaults.colors().copy(
+                    unfocusedIndicatorColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                ),
+                trailingIcon = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (isFocused) {
+                            IconButton(
+                                onClick = {
+                                    isFullScreen = !isFullScreen
+                                }) {
+                                Icon(HugeIcons.Fullscreen, null)
+                            }
                         }
                     }
-                }
-            },
-            leadingIcon = if (quickMessages.isNotEmpty()) {
-                {
-                    QuickMessageButton(quickMessages = quickMessages, state = state)
-                }
-            } else null,
-        )
+                },
+                leadingIcon = if (quickMessages.isNotEmpty()) {
+                    {
+                        QuickMessageButton(quickMessages = quickMessages, state = state)
+                    }
+                } else null,
+            )
+            if (slashMenu != null && !slashDismissed) {
+                ChatSlashCommandPopup(
+                    anchorSize = anchorSize,
+                    anchorTop = anchorTop,
+                    menu = slashMenu,
+                    agentAvailable = agentAvailable,
+                    onDismiss = { slashDismissed = true },
+                    onSelect = { command ->
+                        state.consumeChatSlashToken(slashMenu.tokenEnd)
+                        onSlashCommandSelected(command)
+                    },
+                )
+            }
+        }
         if (isFullScreen) {
             FullScreenEditor(state = state) {
                 isFullScreen = false

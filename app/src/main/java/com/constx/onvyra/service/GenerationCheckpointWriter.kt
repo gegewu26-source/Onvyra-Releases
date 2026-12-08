@@ -33,8 +33,12 @@ internal class GenerationCheckpointWriter(
     }
 
     suspend fun changed(immediate: Boolean = false) {
-        revision.incrementAndGet()
+        schedule()
         if (immediate) flush()
+    }
+
+    fun schedule() {
+        revision.incrementAndGet()
         changes.trySend(Unit)
     }
 

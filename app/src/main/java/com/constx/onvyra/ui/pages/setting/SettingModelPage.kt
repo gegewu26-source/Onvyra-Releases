@@ -279,6 +279,8 @@ private fun ModelSettingsPage(settings: Settings, vm: SettingVM, contentPadding:
                 ModelSettingModelRow(HugeIcons.ArrowShrink, R.string.setting_model_page_compress_model, compressModel)
                 ModelSettingOutlineDivider()
                 MediaModelSettingRows(settings = settings, onUpdateSettings = vm::updateSettings)
+                ModelSettingOutlineDivider()
+                AgentModelSettingRows(settings = settings, onUpdateSettings = vm::updateSettings)
             }
         }
         item("contextSettings") {
@@ -425,13 +427,20 @@ private fun ModelSettingModelRow(icon: ImageVector, @StringRes title: Int, state
 }
 
 @Composable
-internal fun ModelSettingModelRow(icon: ImageVector, title: String, state: ModelListState, fallbackName: String? = null) {
+internal fun ModelSettingModelRow(
+    icon: ImageVector,
+    title: String,
+    state: ModelListState,
+    fallbackName: String? = null,
+    modifier: Modifier = Modifier,
+) {
     val model = state.currentModel
     ModelSettingOutlineRow(
         icon = icon,
         title = title,
         status = model?.let { it.displayName.ifBlank { it.modelId } }
             ?: fallbackName ?: stringResource(R.string.model_list_select_model),
+        modifier = modifier,
         onClick = { state.open() },
         trailingContent = { Icon(HugeIcons.ArrowDown01, null, modifier = Modifier.size(20.dp)) },
     )
@@ -467,11 +476,12 @@ internal fun ModelSettingOutlineRow(
     icon: ImageVector,
     title: String,
     status: String? = null,
+    modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .heightIn(min = if (status == null) 52.dp else 64.dp)

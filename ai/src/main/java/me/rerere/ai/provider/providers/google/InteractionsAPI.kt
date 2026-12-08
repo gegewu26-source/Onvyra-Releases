@@ -25,6 +25,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.util.generationCapacityError
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Modality
@@ -90,7 +91,8 @@ internal class InteractionsAPI(
 
         client.newCall(request).awaitResult { response ->
             if (!response.isSuccessful) {
-                throw Exception("Failed to get response: ${response.code} ${response.body.string()}")
+                val body = response.body.string()
+                throw response.generationCapacityError(body) ?: Exception("Failed to get response: ${response.code} $body")
             }
             val bodyJson = json.parseToJsonElement(response.body.string()).jsonObject
             parseInteraction(bodyJson, fallbackModel = params.model.modelId)
@@ -139,6 +141,7 @@ internal class InteractionsAPI(
                 var exception = t
 
                 val bodyRaw = response?.body?.stringSafe()
+                response?.generationCapacityError(bodyRaw)?.let { close(it); return }
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         exception = json.parseToJsonElement(bodyRaw).parseErrorDetail()

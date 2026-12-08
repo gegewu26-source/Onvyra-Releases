@@ -10,14 +10,19 @@ import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 /** Direct share download first; account writes require this file's explicit UI approval. */
-class AliyunNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
+class AliyunNetDiskProvider(
+    private val http: NetDiskHttp,
+    transferReceipts: NetDiskTransferReceipts? = null,
+) : NetDiskProvider {
     override val platform = NetDiskPlatform.ALIYUN
     private val api = "https://api.aliyundrive.com"
-    private val saved = mutableMapOf<String, AliyunSavedFile>()
-    private val transferLock = Mutex()
+    private val saved = transferReceipts?.cache(platform, AliyunSavedFile.serializer())
+        ?: NetDiskTransferCache(null, AliyunSavedFile.serializer())
+    private val transferLock = transferReceipts?.mutex(platform) ?: Mutex()
     private fun headers(token: String = "", credential: String = "") = linkedMapOf(
         "Origin" to "https://www.alipan.com", "Referer" to "https://www.alipan.com/",
         "User-Agent" to NetDiskHttp.WEB_USER_AGENT,
@@ -77,9 +82,15 @@ class AliyunNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
                 throw NetDiskException("auth_required", "阿里云盘登录凭据已失效，请更新 Token。")
             if (code in setOf("NotAllowedShareDownload", "ShareLinkDownloadForbidden", "ForbiddenNoPermission.File")) {
                 if (credential.isBlank()) throw NetDiskException("auth_required", "阿里云盘要求登录后转存此文件，请先登录。")
-                if (!session.extra.ndFlag("allow_transfer")) throw NetDiskException("transfer_required",
-                    "阿里未允许此文件直接下载。继续会在本人网盘新建 Onvyra 临时目录并转存此文件；文件保留占用空间，不会自动删除。")
-                return transferLock.withLock { transferredDownload(session, file, credential) }
+                return transferLock.withLock {
+                    val key = transferKey(session, file, credential)
+                    val entry = saved[key]?.takeIf { it.fileId.isNotBlank() } ?: run {
+                        if (!session.extra.ndFlag("allow_transfer")) throw NetDiskException("transfer_required",
+                            "阿里未允许此文件直接下载，需要先转存到已登录的网盘。")
+                        saveFile(session, file, credential, key)
+                    }
+                    transferredDownload(entry, file, credential)
+                }
             }
             ndFailure(response, root, "获取阿里下载地址失败")
         }
@@ -89,9 +100,20 @@ class AliyunNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
             "直链具有时效，请及时下载。")
     }
 
-    private suspend fun transferredDownload(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskDownload {
-        val ledgerKey = MessageDigest.getInstance("SHA-256").digest(
+    override suspend fun save(session: NetDiskSession, file: NetDiskFile, credential: String): NetDiskSave =
+        transferLock.withLock {
+            if (credential.isBlank()) throw NetDiskException("auth_required", "请先登录阿里云盘。")
+            val key = transferKey(session, file, credential)
+            val alreadySaved = saved[key]?.fileId?.isNotBlank() == true
+            if (!alreadySaved) saveFile(session, file, credential, key)
+            NetDiskSave(alreadySaved)
+        }
+
+    private fun transferKey(session: NetDiskSession, file: NetDiskFile, credential: String): String =
+        MessageDigest.getInstance("SHA-256").digest(
             "$credential\u0000${session.share.shareId}\u0000${file.id}".toByteArray()).joinToString("") { "%02x".format(it) }
+
+    private suspend fun saveFile(session: NetDiskSession, file: NetDiskFile, credential: String, ledgerKey: String): AliyunSavedFile {
         var entry = saved[ledgerKey] ?: run {
             val user = aliyunResult(http.postJson("$api/v2/user/get", JsonObject(emptyMap()), headers(credential = credential)), "读取阿里账号云盘失败")
             val driveId = listOf("resource_drive_id", "default_drive_id", "backup_drive_id", "drive_id")
@@ -141,6 +163,10 @@ class AliyunNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
                 saved[ledgerKey] = entry
             }
         }
+        return entry
+    }
+
+    private suspend fun transferredDownload(entry: AliyunSavedFile, file: NetDiskFile, credential: String): NetDiskDownload {
         val response = http.postJson("$api/v2/file/get_download_url", buildJsonObject {
             put("drive_id", entry.driveId); put("file_id", entry.fileId); put("expire_sec", 600)
         }, headers(credential = credential))
@@ -166,6 +192,7 @@ class AliyunNetDiskProvider(private val http: NetDiskHttp) : NetDiskProvider {
     }
 }
 
+@Serializable
 private data class AliyunSavedFile(val driveId: String, val directoryId: String, val directoryName: String,
     val fileId: String = "", val copySubmitted: Boolean = false)
 

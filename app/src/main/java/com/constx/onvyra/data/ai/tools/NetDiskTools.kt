@@ -11,6 +11,7 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.ui.UIMessagePart
 
 internal const val NETDISK_PARSE_TOOL = "netdisk_parse"
+internal const val NETDISK_SAVE_TOOL = "netdisk_save"
 internal const val NETDISK_DOWNLOAD_TOOL = "netdisk_download"
 internal const val NETDISK_STATUS_TOOL = "netdisk_download_status"
 
@@ -20,6 +21,8 @@ internal fun createNetDiskTools(coordinator: NetDiskChatCoordinator, owner: Stri
         Built-in local netdisk tools work directly inside this conversation without opening the netdisk page.
         When the user supplies a cloud-drive share link and asks to download it, call netdisk_download directly
         with share_text (including its extraction-code text); no preliminary page navigation or manual parsing is needed.
+        For a request to save or transfer the share to the user's cloud account (保存这个网盘文件、保存到网盘、转存), call netdisk_save.
+        Saving only must not start a local download. A local download (下载、存到手机) uses netdisk_download.
         When the user requests the whole share without a narrower selection, omit file_ids to recursively download
         all files and subfolders; do not ask them to select each file manually.
         A request only to inspect/list/parse a link uses netdisk_parse and must not start a download.
@@ -31,8 +34,10 @@ internal fun createNetDiskTools(coordinator: NetDiskChatCoordinator, owner: Stri
         Do not repeatedly poll in a tight loop, and do not resubmit a task merely to check its progress.
         If extraction code, official login, verification or storage permission is required, report the returned
         error_code/message and request only the missing user action. Never ask for account passwords or cookies.
-        allow_transfer defaults to false. Set it true only when a provider requires saving the shared file into
-        the user's cloud account and the user chooses that action; it follows the app's existing approval flow.
+        For an explicit download request allow_transfer defaults to true. The app first tries a direct or previously
+        saved file, then saves and downloads only when the provider confirms transfer is required. Set allow_transfer
+        to false if the user prohibits saving to their account. Respect the app's current permission mode and its decisions.
+        When a link is supplied without an instruction, only inspect it or ask what action the user wants.
         Never expose signed download URLs, authorization headers, session tokens or local opaque ids to the user.
     """.trimIndent()
 
@@ -60,23 +65,37 @@ internal fun createNetDiskTools(coordinator: NetDiskChatCoordinator, owner: Stri
             } },
         ),
         Tool(
+            name = NETDISK_SAVE_TOOL,
+            description = "Save the requested shared files into the signed-in account on the same cloud-drive service. Does not fetch download links or queue local downloads. Use only when the user asks to save or transfer to the cloud account.",
+            parameters = {
+                InputSchema.Obj(buildJsonObject {
+                    commonProperties().forEach { (key, value) -> put(key, value) }
+                    put("file_ids", stringArraySchema("Exact file or folder ids from netdisk_parse. Omit to save all files from the share."))
+                })
+            },
+            execute = { arguments -> safeNetDiskToolResult("save") {
+                val args = arguments.argumentsObject()
+                coordinator.save(owner, args.optionalString("share_text", 16_000), args.optionalString("password", 64).orEmpty(),
+                    args.optionalString("session_id", 512), args.optionalIds("file_ids"))
+            } },
+        ),
+        Tool(
             name = NETDISK_DOWNLOAD_TOOL,
-            description = "Parse a supplied share and queue its requested files in the app's existing local download manager, using the saved download directory. Use share_text directly for a download request, or session_id plus exact file_ids for a prior listing. Does not open another page. Submission does not mean completion. Cloud-account transfer is disabled unless allow_transfer is true and approved under the existing app permission mode.",
+            description = "Download the requested shared files to the device. Tries direct or already saved files first, then saves into the signed-in cloud account if the provider requires it. Submission does not mean completion.",
             parameters = {
                 InputSchema.Obj(buildJsonObject {
                     commonProperties().forEach { (key, value) -> put(key, value) }
                     put("file_ids", stringArraySchema("Exact file or folder ids from netdisk_parse. Omit to recursively download all files and subfolders in the share."))
                     put("allow_transfer", buildJsonObject {
-                        put("type", "boolean"); put("default", false)
-                        put("description", "Allow provider-required saving into the user's cloud account; false for ordinary direct downloads. True requests the app's existing approval flow.")
+                        put("type", "boolean"); put("default", true)
+                        put("description", "Allow saving to the cloud only if the provider requires it. Set false when the user prohibits cloud saving.")
                     })
                 })
             },
-            needsApproval = { arguments -> (arguments as? JsonObject)?.get("allow_transfer") == JsonPrimitive(true) },
             execute = { arguments -> safeNetDiskToolResult("download") {
                 val args = arguments.argumentsObject()
                 coordinator.download(owner, args.optionalString("share_text", 16_000), args.optionalString("password", 64).orEmpty(),
-                    args.optionalString("session_id", 512), args.optionalIds("file_ids"), args.optionalBoolean("allow_transfer"))
+                    args.optionalString("session_id", 512), args.optionalIds("file_ids"), args.optionalBoolean("allow_transfer", default = true))
             } },
         ),
         Tool(
@@ -123,8 +142,9 @@ private fun JsonObject.optionalIds(key: String): List<String>? {
     }
 }
 
-private fun JsonObject.optionalBoolean(key: String): Boolean {
-    val value = get(key) ?: return false
+private fun JsonObject.optionalBoolean(key: String, default: Boolean): Boolean {
+    val value = get(key) ?: return default
+    if (value == JsonNull) return default
     return when (value) {
         JsonPrimitive(true) -> true
         JsonPrimitive(false) -> false

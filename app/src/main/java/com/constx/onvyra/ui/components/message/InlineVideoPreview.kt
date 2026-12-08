@@ -1,6 +1,8 @@
 package com.constx.onvyra.ui.components.message
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.Window
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +46,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -56,9 +62,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -75,6 +84,11 @@ import com.constx.onvyra.R
 import com.constx.onvyra.data.media.VideoLink
 import com.constx.onvyra.data.media.VideoPlaybackKind
 import com.constx.onvyra.data.media.VideoPlaybackSource
+import com.constx.onvyra.data.media.VideoSeries
+import com.constx.onvyra.data.media.VideoSeriesEpisode
+import com.constx.onvyra.data.media.nextEpisode
+import com.constx.onvyra.data.media.withSeriesEpisode
+import com.constx.onvyra.data.media.VideoPlatform
 import com.constx.onvyra.data.media.VideoPreviewResolver
 import com.constx.onvyra.utils.openUrl
 import okhttp3.OkHttpClient
@@ -84,6 +98,7 @@ import kotlin.math.roundToInt
 private const val AUTOMATIC_SOURCE_LIMIT = 6
 private const val AUTOMATIC_SOURCE_BUDGET_MS = 120_000L
 private const val AUTOMATIC_SOURCE_EXHAUSTED = "已尝试可用片源，可让AI继续搜索其他来源"
+private const val DOUYIN_PREFETCH_MAX_AGE_MS = 45_000L
 
 private data class VideoGestureSeekPreview(
     val source: VideoPlaybackSource,
@@ -91,6 +106,8 @@ private data class VideoGestureSeekPreview(
     val targetMs: Long,
     val durationMs: Long,
 )
+
+private data class PrefetchedVideoEpisode(val source: VideoPlaybackSource, val resolvedAt: Long)
 
 /** A message-local player with controls contained inside its video viewport. */
 @Composable
@@ -100,6 +117,7 @@ internal fun InlineVideoPreview(
     resolveVideo: (suspend (VideoLink, Boolean) -> VideoPlaybackSource)? = null,
     initiallyEnhanced: Boolean = false,
     allowPlatformPlayer: Boolean = true,
+    showPlaybackNotice: Boolean = true,
     originalLink: String? = link.url,
     loadSourceOptions: (suspend () -> List<VideoSourceOption>)? = null,
     resolveSourceOption: (suspend (String) -> VideoPlaybackSource)? = null,
@@ -112,11 +130,23 @@ internal fun InlineVideoPreview(
     episodesError: Boolean = false,
     resolveEpisode: (suspend (Int) -> VideoPlaybackSource)? = null,
     onEpisodeSelected: ((Int) -> Unit)? = null,
+    resolveSeriesEpisode: (suspend (VideoSeriesEpisode) -> VideoPlaybackSource)? = null,
+    refreshSeriesDirectory: (suspend (VideoSeries) -> VideoSeries?)? = null,
+    fixedLandscapeViewport: Boolean = false,
+    playbackId: String? = null,
+    retentionSelection: (() -> RetainedVideoSelection)? = null,
 ) {
     val context = LocalContext.current
     val httpClient = playbackHttpClient ?: if (resolveVideo == null) koinInject<OkHttpClient>() else remember { OkHttpClient() }
     val resolver = remember(context, httpClient) { VideoPreviewResolver(context.applicationContext, httpClient) }
-    val controller = remember(link.url, context, httpClient) { VideoPlaybackController(context, httpClient) }
+    val retention = LocalChatVideoPlaybackRetention.current
+    val binding = remember(retention, playbackId, link.url, context, httpClient) {
+        val restored = playbackId?.let { retention?.take(it) }
+        VideoPlaybackBinding(restored ?: VideoPlaybackController(context, httpClient), restored != null)
+    }
+    val controller = binding.controller
+    val currentRetentionSelection by rememberUpdatedState(retentionSelection)
+    var skipRestoredResolution by remember(binding) { mutableStateOf(binding.restored) }
     val controls = remember(controller) { VideoControlsState() }
     val scope = rememberCoroutineScope()
     val currentSourceLoader by rememberUpdatedState(loadSourceOptions)
@@ -125,10 +155,26 @@ internal fun InlineVideoPreview(
     val currentSourcesExhausted by rememberUpdatedState(onSourcesExhausted)
     val currentEpisodeResolver by rememberUpdatedState(resolveEpisode)
     val currentEpisodeSelected by rememberUpdatedState(onEpisodeSelected)
+    val currentSeriesEpisodeResolver by rememberUpdatedState(resolveSeriesEpisode)
+    var autoplayNextEpisode by rememberSaveable(link.url) { mutableStateOf(false) }
+    var automaticEpisodeAttempt by remember(controller) { mutableStateOf<VideoPlaybackSource?>(null) }
+    val refreshedDirectory = controller.refreshedSeriesDirectory
+    var directoryJob by remember(controller) { mutableStateOf<Job?>(null) }
+    val sourceSeries = controller.source?.series?.takeIf { resolveSeriesEpisode != null }
+    var directoryError by remember(controller, sourceSeries?.id) { mutableStateOf(false) }
+    val series = remember(sourceSeries, refreshedDirectory) {
+        sourceSeries?.let { playing ->
+            val refreshed = refreshedDirectory?.takeIf { it.id == playing.id }
+            refreshed?.copy(
+                currentEpisode = playing.currentEpisode,
+                episodes = (playing.episodes + refreshed.episodes).associateBy { it.number }.values.sortedBy { it.number },
+            ) ?: playing
+        }
+    }
     var recoveryNotified by remember(controller) { mutableStateOf(false) }
     var enhanced by remember(link.url, initiallyEnhanced) { mutableStateOf(initiallyEnhanced) }
     var attempt by remember(link.url) { mutableStateOf(0) }
-    var resolving by remember(link.url) { mutableStateOf(true) }
+    var resolving by remember(binding) { mutableStateOf(!binding.restored) }
     var resolutionError by remember(link.url) { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }
     var sourceOptions by remember(controller) { mutableStateOf(emptyList<VideoSourceOption>()) }
@@ -146,6 +192,9 @@ internal fun InlineVideoPreview(
     var switchingSource by remember(controller) { mutableStateOf(false) }
     var sourceSwitchError by remember(controller) { mutableStateOf<String?>(null) }
     var sourceSwitchJob by remember(controller) { mutableStateOf<Job?>(null) }
+    var episodePrefetch by remember(controller) {
+        mutableStateOf<Pair<VideoSeriesEpisode, Deferred<PrefetchedVideoEpisode?>>?>(null)
+    }
     var sourceSwitchGeneration by remember(controller) { mutableStateOf(0) }
     var resolutionJob by remember(controller) { mutableStateOf<Job?>(null) }
     var selectedSourceId by remember(controller) { mutableStateOf<String?>(null) }
@@ -166,7 +215,11 @@ internal fun InlineVideoPreview(
         if (!resumed || resolving || switchingSource) controller.endTemporarySpeed()
     }
 
-    LaunchedEffect(link.url, enhanced, attempt) {
+    LaunchedEffect(binding, enhanced, attempt) {
+        if (skipRestoredResolution) {
+            skipRestoredResolution = false
+            return@LaunchedEffect
+        }
         val thisJob = currentCoroutineContext()[Job]
         val generation = withContext(Dispatchers.Main.immediate) {
             sourceSwitchJob?.cancel()
@@ -185,7 +238,12 @@ internal fun InlineVideoPreview(
             nextGeneration
         }
         try {
-            val source = resolveVideo?.invoke(link, enhanced) ?: resolver.resolve(link, enhanced)
+            val currentSeries = controller.source?.series
+            val currentEpisode = currentSeries?.let { series -> series.episodes.firstOrNull { it.number == series.currentEpisode } }
+            val source = if (currentSeries != null && currentEpisode != null && currentSeriesEpisodeResolver != null) {
+                val refreshed = checkNotNull(currentSeriesEpisodeResolver).invoke(currentEpisode)
+                refreshed.withSeriesEpisode(currentSeries, currentEpisode.number)
+            } else resolveVideo?.invoke(link, enhanced) ?: resolver.resolve(link, enhanced)
             withContext(Dispatchers.Main.immediate) {
                 if (generation == sourceSwitchGeneration) { controller.load(source); controls.interact() }
             }
@@ -194,7 +252,7 @@ internal fun InlineVideoPreview(
         } catch (error: Exception) {
             withContext(Dispatchers.Main.immediate) {
                 if (generation == sourceSwitchGeneration) {
-                    resolutionError = error.message?.take(160) ?: "视频解析失败，请重试或打开原链接"
+                    resolutionError = error.message?.take(160) ?: "未取得可直接播放的原始视频流。"
                     controls.interact()
                 }
             }
@@ -205,6 +263,7 @@ internal fun InlineVideoPreview(
         }
     }
     DisposableEffect(controller) {
+        if (binding.restored) controller.restoreInlinePlayback()
         // The webpage still receives its own touch, including play and verification controls.
         controller.onVideoTouched = {
             if (controller.source?.kind == VideoPlaybackKind.EMBEDDED) {
@@ -213,8 +272,16 @@ internal fun InlineVideoPreview(
             }
         }
         onDispose {
+            sourceSwitchGeneration++
+            resolutionJob?.cancel()
+            sourceSwitchJob?.cancel()
+            directoryJob?.cancel()
             controller.onVideoTouched = null
-            controller.release()
+            controller.setActive(false)
+            val selection = currentRetentionSelection?.invoke()
+            val parked = playbackId != null && selection != null &&
+                retention?.retain(playbackId, controller, selection) == true
+            if (!parked) controller.release()
         }
     }
     DisposableEffect(lifecycle, controller) {
@@ -364,7 +431,15 @@ internal fun InlineVideoPreview(
         }
     }
 
-    val chooseEpisode: (Int) -> Unit = { number ->
+    fun chooseEpisode(number: Int) {
+        if (series?.currentEpisode == number) return
+        val episode = series?.episodes?.firstOrNull { it.number == number }
+        val prefetched = episodePrefetch?.takeIf { it.first == episode }?.second
+        if (episodePrefetch?.second !== prefetched) {
+            episodePrefetch?.second?.cancel()
+            episodePrefetch = null
+        }
+        directoryJob?.cancel()
         sourceSwitchJob?.cancel()
         resolutionJob?.cancel()
         val generation = ++sourceSwitchGeneration
@@ -376,20 +451,33 @@ internal fun InlineVideoPreview(
         controls.interact()
         sourceSwitchJob = scope.launch {
             try {
-                val resolve = currentEpisodeResolver ?: error("No episode resolver")
-                val next = withContext(Dispatchers.Default) { resolve(number) }
+                val next = withContext(Dispatchers.Default) {
+                    if (series == null) checkNotNull(currentEpisodeResolver).invoke(number)
+                    else {
+                        val prepared = try {
+                            prefetched?.await()
+                        } catch (_: CancellationException) {
+                            currentCoroutineContext().ensureActive()
+                            null
+                        }?.takeIf {
+                            android.os.SystemClock.elapsedRealtime() - it.resolvedAt < DOUYIN_PREFETCH_MAX_AGE_MS
+                        }
+                        val source = prepared?.source ?: checkNotNull(currentSeriesEpisodeResolver).invoke(checkNotNull(episode))
+                        source.withSeriesEpisode(series, number)
+                    }
+                }
                 withContext(Dispatchers.Main.immediate) {
                     currentCoroutineContext().ensureActive()
                     if (generation != sourceSwitchGeneration) throw CancellationException("Episode choice was superseded")
                     // A new episode starts at zero; quality/source changes above keep the old position.
                     controller.refreshPlaybackState()
-                    val play = controller.playbackRequested || controller.playbackEnded
+                    val play = series != null || controller.playbackRequested || controller.playbackEnded
                     controller.load(next, startPositionMs = 0L, playWhenReady = play)
                     selectedSourceId = null
                     sourceOptions = emptyList()
                     failedSourceIds.clear()
                     automaticallyTriedIds.clear()
-                    currentEpisodeSelected?.invoke(number)
+                    if (series == null) currentEpisodeSelected?.invoke(number)
                     resolutionError = null
                     controls.interact()
                 }
@@ -406,6 +494,85 @@ internal fun InlineVideoPreview(
                     if (generation == sourceSwitchGeneration) switchingSource = false
                 }
             }
+        }
+    }
+
+    val seriesOptions = remember(series) {
+        series?.let { info ->
+            info.episodes.sortedBy { it.number }.map { episode ->
+                val number = "第 ${episode.number} 集"
+                val title = episode.title?.takeIf(String::isNotBlank)
+                VideoEpisodeOption(episode.number, title?.let { "$number · $it" } ?: number,
+                    selected = episode.number == info.currentEpisode)
+            }
+        }
+    }
+    val nextSeriesEpisode = series?.nextEpisode()
+    LaunchedEffect(link.platform, nextSeriesEpisode, resumed, visible || controller.fullscreen) {
+        episodePrefetch?.second?.cancel()
+        episodePrefetch = null
+        val episode = nextSeriesEpisode ?: return@LaunchedEffect
+        val resolve = currentSeriesEpisodeResolver ?: return@LaunchedEffect
+        if (link.platform != VideoPlatform.DOUYIN || !resumed || (!visible && !controller.fullscreen)) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { controller.isPlaying || switchingSource }.firstOrNull { it }
+        if (switchingSource) return@LaunchedEffect
+        val request = scope.async(Dispatchers.Default) {
+            try {
+                PrefetchedVideoEpisode(resolve(episode), android.os.SystemClock.elapsedRealtime())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+        episodePrefetch = episode to request
+    }
+    val browsingEpisodes = controls.menu == VideoControlsMenu.EPISODE
+    val mayNeedMoreEpisodes = autoplayNextEpisode && series?.let { info ->
+        info.episodes.maxOfOrNull { it.number }?.let { highest -> highest - info.currentEpisode <= 1 }
+    } == true
+    val needsInitialDirectory = series?.episodes?.size == 1
+    fun loadSeriesDirectory() {
+        val refresh = refreshSeriesDirectory ?: return
+        val directory = series?.takeIf { it.directoryUrl != null } ?: return
+        if (directoryJob?.isActive == true || switchingSource || resolving) return
+        directoryError = false
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val request = currentCoroutineContext()[Job]
+            try {
+                val refreshed = refresh(directory)
+                currentCoroutineContext().ensureActive()
+                if (controller.source?.series?.id != directory.id) return@launch
+                if (refreshed != null) controller.refreshedSeriesDirectory = refreshed
+                directoryError = refreshed == null ||
+                    (refreshed.directoryUrl != null && refreshed.episodes.size <= directory.episodes.size)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                directoryError = controller.source?.series?.id == directory.id
+            } finally {
+                if (directoryJob == request) directoryJob = null
+            }
+        }
+        directoryJob = job
+        job.start()
+    }
+    LaunchedEffect(series?.id, series?.directoryUrl, browsingEpisodes, mayNeedMoreEpisodes, needsInitialDirectory,
+        resumed, visible, controller.fullscreen, switchingSource, resolving) {
+        if (resumed && (visible || controller.fullscreen) && !directoryError &&
+            (browsingEpisodes || mayNeedMoreEpisodes || needsInitialDirectory)
+        ) loadSeriesDirectory()
+    }
+    LaunchedEffect(controller.source, controller.playbackEnded, nextSeriesEpisode, autoplayNextEpisode, visible, resumed,
+        controller.fullscreen, resolving, switchingSource) {
+        val finishedSource = controller.source
+        if (!controller.playbackEnded) {
+            automaticEpisodeAttempt = null
+        } else if (autoplayNextEpisode && nextSeriesEpisode != null && resumed && (visible || controller.fullscreen) &&
+            !resolving && !switchingSource && automaticEpisodeAttempt !== finishedSource
+        ) {
+            automaticEpisodeAttempt = finishedSource
+            chooseEpisode(nextSeriesEpisode.number)
         }
     }
 
@@ -508,7 +675,7 @@ internal fun InlineVideoPreview(
     }
 
     @Composable
-    fun PlaybackViewport(viewportModifier: Modifier, fullscreenWindow: Window? = null) {
+    fun PlaybackViewport(viewportModifier: Modifier, fullscreenHost: Boolean, fullscreenWindow: Window? = null) {
         val screenAdjustment = remember(context, fullscreenWindow) {
             fullscreenWindow?.let { VideoScreenAdjustment(context, it) }
         }
@@ -521,7 +688,7 @@ internal fun InlineVideoPreview(
         }
         Box(viewportModifier.background(Color.Black), contentAlignment = Alignment.Center) {
             if (controller.view != null) {
-                VideoPlaybackHost(controller, Modifier.fillMaxSize()) {
+                VideoPlaybackHost(controller, fullscreenHost, Modifier.fillMaxSize()) {
                     controller.refreshPlaybackState()
                     controls.toggle()
                 }
@@ -628,10 +795,17 @@ internal fun InlineVideoPreview(
                 canOpenOriginal = originalLink != null,
                 onRetrySources = { sourceOptionsAttempt++ },
                 onChooseSource = chooseSource,
-                episodeOptions = episodeOptions,
-                episodesLoading = episodesLoading,
-                episodesError = episodesError,
-                onChooseEpisode = if (resolveEpisode == null) null else chooseEpisode,
+                episodeOptions = seriesOptions ?: episodeOptions,
+                episodesLoading = episodesLoading || (series != null && directoryJob != null),
+                episodesError = episodesError || directoryError,
+                onReloadEpisodes = if (series?.directoryUrl != null && refreshSeriesDirectory != null) ::loadSeriesDirectory else null,
+                onChooseEpisode = if (resolveEpisode != null || series != null) ::chooseEpisode else null,
+                nextEpisodeNumber = if (series != null) nextSeriesEpisode?.number else
+                    episodeOptions.firstOrNull { it.selected }?.number?.let { current ->
+                        episodeOptions.firstOrNull { it.number > current }?.number
+                    },
+                autoplayNextEpisode = autoplayNextEpisode,
+                onAutoplayNextEpisodeChanged = if (series == null) null else { next -> autoplayNextEpisode = next },
                 onEnhanced = { enhanced = if (allowPlatformPlayer) !enhanced else true; attempt++ },
                 onOpenOriginal = { originalLink?.let(context::openUrl) },
                 gestureSeekPositionMs = gestureSeek?.targetMs,
@@ -671,59 +845,82 @@ internal fun InlineVideoPreview(
         }
     }
 
+    val aspectRatio = controller.displayAspectRatio
+        ?: PORTRAIT_VIDEO_ASPECT_RATIO.takeIf { link.platform == VideoPlatform.DOUYIN }
+    val windowHeight = LocalWindowInfo.current.containerSize.height
+    val screenHeight = with(LocalDensity.current) { windowHeight.toDp().value }
     Column(modifier = modifier.fillMaxWidth()) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().testTag("inline-video-preview")
-                .onGloballyPositioned { coordinates ->
-                    val bounds = coordinates.boundsInWindow()
-                    val window = Rect(0f, 0f, rootView.width.toFloat(), rootView.height.toFloat())
-                    visible = !bounds.isEmpty && bounds.overlaps(window)
-                },
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-        ) {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                // The message owns one fixed window. Metadata, errors, source selection and
-                // control visibility only change its contents, never its height or chat position.
-                val viewport = Modifier.fillMaxWidth().height(maxWidth / DEFAULT_VIDEO_ASPECT_RATIO)
-                if (!controller.fullscreen) PlaybackViewport(viewport)
+        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            // Give long-form films a stable chat card even when the decoded frame is wider than 16:9.
+            val inlineAspectRatio = if (fixedLandscapeViewport) DEFAULT_VIDEO_ASPECT_RATIO else aspectRatio
+            val size = inlineVideoViewport(maxWidth.value, screenHeight, inlineAspectRatio)
+            Surface(
+                modifier = Modifier.width(size.width.dp).height(size.height.dp).testTag("inline-video-preview")
+                    .onGloballyPositioned { coordinates ->
+                        if (!coordinates.isAttached || !rootView.isAttachedToWindow) return@onGloballyPositioned
+                        val bounds = coordinates.boundsInWindow()
+                        val window = Rect(0f, 0f, rootView.width.toFloat(), rootView.height.toFloat())
+                        visible = !bounds.isEmpty && bounds.overlaps(window)
+                    },
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+            ) {
+                val viewport = Modifier.fillMaxSize()
+                if (!controller.fullscreen) PlaybackViewport(viewport, fullscreenHost = false)
                 else Box(viewport.background(Color.Black), contentAlignment = Alignment.Center) {
                     Text("正在全屏播放", color = Color.White, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
-        // This is message-owned text, not model-generated copy or a claim that an ad
-        // was detected. Keep it outside the fixed viewport and its transient controls.
-        Text(
-            text = stringResource(R.string.movie_ad_fraud_notice),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp)
-                .testTag("video-ad-fraud-notice"),
-        )
+        if (showPlaybackNotice) {
+            Text(
+                text = stringResource(R.string.movie_ad_fraud_notice),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp)
+                    .testTag("video-ad-fraud-notice"),
+            )
+        }
     }
     if (controller.fullscreen) {
         VideoFullscreenWindow(
-            aspectRatio = controller.displayAspectRatio,
+            aspectRatio = aspectRatio,
             onDismiss = { controller.setFullscreen(false); controls.interact() },
         ) { window ->
-            PlaybackViewport(Modifier.fillMaxSize().testTag("video-fullscreen-player"), window)
+            PlaybackViewport(
+                Modifier.fillMaxSize().testTag("video-fullscreen-player"),
+                fullscreenHost = true,
+                fullscreenWindow = window,
+            )
         }
     }
 }
 
 @Composable
-private fun VideoPlaybackHost(controller: VideoPlaybackController, modifier: Modifier, onCustomWebTouch: () -> Unit) {
+private fun VideoPlaybackHost(
+    controller: VideoPlaybackController,
+    fullscreenHost: Boolean,
+    modifier: Modifier,
+    onCustomWebTouch: () -> Unit,
+) {
     AndroidView(
-        factory = { context -> VideoHostFrame(context).apply { controller.attachTo(this) } },
+        factory = ::VideoHostFrame,
         modifier = modifier,
         update = { host ->
-            controller.attachTo(host)
-            host.customWebViewActive = controller.source?.kind == VideoPlaybackKind.EMBEDDED &&
-                host.childCount > 0 && host.getChildAt(0) !== controller.view
+            val playbackView = controller.playbackView
+            if (playbackView != null && playbackView.parent !== host) {
+                host.bindPlayback {
+                    if (!controller.released && controller.fullscreen == fullscreenHost &&
+                        controller.playbackView === playbackView
+                    ) {
+                        controller.attachTo(host, playbackView)
+                        host.customWebViewActive = playbackView !== controller.view
+                    }
+                }
+            }
             host.onCustomWebTap = onCustomWebTouch
         },
-        onRelease = { host -> controller.detachFrom(host) },
+        onRelease = VideoHostFrame::releasePlayback,
     )
 }
 
@@ -735,6 +932,37 @@ private class VideoHostFrame(context: Context) : FrameLayout(context) {
     private var downX = 0f
     private var downY = 0f
     private var multiplePointers = false
+    private var bindPlayback: (() -> Unit)? = null
+    private val applyBinding = Runnable { if (isAttachedToWindow) bindPlayback?.invoke() }
+
+    fun bindPlayback(binding: () -> Unit) {
+        bindPlayback = binding
+        queueBinding()
+    }
+
+    private fun queueBinding() {
+        // AndroidView updates and detachments can run during Compose layout.
+        // Transfer the existing player only after the destination window has attached.
+        removeCallbacks(applyBinding)
+        if (isAttachedToWindow && bindPlayback != null) post(applyBinding)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        queueBinding()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(applyBinding)
+        super.onDetachedFromWindow()
+    }
+
+    fun releasePlayback() {
+        bindPlayback = null
+        removeCallbacks(applyBinding)
+        onCustomWebTap = null
+        Handler(Looper.getMainLooper()).post { removeAllViews() }
+    }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) { downX = event.x; downY = event.y; multiplePointers = false }

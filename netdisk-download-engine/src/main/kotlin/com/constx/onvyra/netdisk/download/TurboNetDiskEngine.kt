@@ -1,6 +1,5 @@
 package com.constx.onvyra.netdisk.download
 
-import dev.turbodl.core.AdaptiveConcurrencyMode
 import dev.turbodl.core.DownloadRequest
 import dev.turbodl.core.TaskState
 import dev.turbodl.core.TransferPhase
@@ -39,6 +38,8 @@ data class NetDiskEngineProgress(
     val activeConnections: Int = 0,
     val mode: String = "",
     val verifying: Boolean = false,
+    val peakActiveConnections: Int = 0,
+    val lastHttpStatus: Int? = null,
 )
 
 /** Real TurboDL core host adapter; its files and sidecars stay under the caller's private task directory. */
@@ -65,8 +66,8 @@ class TurboNetDiskEngine {
             maxRetries = 3,
             minSegmentSize = 256L * 1024,
             maxSegmentsPerTask = 512,
-            adaptiveConcurrency = true,
-            adaptiveConcurrencyMode = AdaptiveConcurrencyMode.DOWNWARD,
+            // A manually selected cap is the target while enough ranges remain. HTTP backpressure stays enabled.
+            adaptiveConcurrency = false,
             slowStart = false,
             skipProbeWhenSizeKnown = false,
             trustWeakValidator = false,
@@ -95,6 +96,8 @@ class TurboNetDiskEngine {
                                 value.downloadedBytes, value.totalBytes, value.speedBytesPerSec,
                                 details?.activeRequests ?: value.activeConnections,
                                 mode.get(), details?.phase == TransferPhase.VERIFYING || value.state == TaskState.MERGING,
+                                peakActiveConnections = details?.peakActiveRequests ?: 0,
+                                lastHttpStatus = details?.lastHttpStatus,
                             ))
                         }
                     }
@@ -116,7 +119,12 @@ class TurboNetDiskEngine {
                 }
                 // Finish observers before the final callback so no queued old
                 // snapshot can overwrite completion with a lower byte count.
-                onProgress(NetDiskEngineProgress(completed.length(), completed.length(), 0L, 0, mode.get(), false))
+                val details = client.taskDetails(taskId)
+                onProgress(NetDiskEngineProgress(
+                    completed.length(), completed.length(), mode = mode.get(),
+                    peakActiveConnections = details?.peakActiveRequests ?: 0,
+                    lastHttpStatus = details?.lastHttpStatus,
+                ))
                 completed
             }
         } catch (cancelled: CancellationException) {

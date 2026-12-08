@@ -21,6 +21,7 @@ import com.constx.onvyra.data.media.hasNonWorkLabel
 import com.constx.onvyra.data.media.mergeMovieSourceOptions
 import com.constx.onvyra.data.media.MovieCatalogSourceRegistry
 import com.constx.onvyra.data.media.MovieCatalogSourceDiscovery
+import com.constx.onvyra.data.media.VideoPlaybackKind
 import com.constx.onvyra.data.media.VideoPlatform
 import com.constx.onvyra.data.media.VideoPreviewPayload
 import com.constx.onvyra.data.media.VideoPreviewResolver
@@ -52,15 +53,17 @@ internal fun ResolvedVideoPreview(preview: VideoPreviewPayload) {
     val movieCatalog = remember(context, client, sourceRegistry) { MovieCatalogClient(client, extraSources = { sourceRegistry.all() }, context = context) }
     val movieResolver = remember(resolver, movieCatalog) {
         MoviePlaybackResolver(movieCatalog) { url ->
-            resolver.resolve(parseVideoLink(url) ?: VideoLink(url, VideoPlatform.OTHER), enhanced = true)
+            resolver.resolveDirect(parseVideoLink(url) ?: VideoLink(url, VideoPlatform.OTHER))
         }
     }
     val link = remember(preview.originalUrl) {
         parseVideoLink(preview.originalUrl) ?: VideoLink(preview.originalUrl, VideoPlatform.OTHER)
     }
-    val cacheUse = remember(preview.playbackId) { booleanArrayOf(false) }
-    var selectedMovie by remember(preview.playbackId) { mutableStateOf<MoviePlaybackSelection?>(null) }
-    var selectedOption by remember(preview.playbackId) { mutableStateOf<MovieSourceOption?>(null) }
+    val retention = LocalChatVideoPlaybackRetention.current
+    val retainedSelection = remember(retention, preview.playbackId) { retention?.selection(preview.playbackId) }
+    val cacheUse = remember(retention, preview.playbackId) { booleanArrayOf(retainedSelection != null) }
+    var selectedMovie by remember(retention, preview.playbackId) { mutableStateOf(retainedSelection?.movie) }
+    var selectedOption by remember(retention, preview.playbackId) { mutableStateOf(retainedSelection?.option) }
     var listedOptions by remember(preview.playbackId) { mutableStateOf<Map<String, MovieSourceOption>>(emptyMap()) }
     val pendingSelections = remember(preview.playbackId) { mutableMapOf<String, MoviePlaybackSelection>() }
     val hasCatalog = preview.catalogSourceId != null && preview.catalogItemId != null
@@ -161,8 +164,11 @@ internal fun ResolvedVideoPreview(preview: VideoPreviewPayload) {
             }
         }
     }
+    val socialPost = !hasCatalog && link.platform in setOf(VideoPlatform.DOUYIN, VideoPlatform.BILIBILI, VideoPlatform.XIAOHONGSHU)
     InlineVideoPreview(link, initiallyEnhanced = true,
-        onSourcesExhausted = recoverPlayback?.let { recover -> { recover(preview.copy(
+        resolveSeriesEpisode = if (link.platform == VideoPlatform.DOUYIN) resolver::resolveDouyinEpisode else null,
+        refreshSeriesDirectory = if (link.platform == VideoPlatform.DOUYIN) resolver::refreshDouyinSeries else null,
+        onSourcesExhausted = recoverPlayback?.takeUnless { socialPost }?.let { recover -> { recover(preview.copy(
             requestedContentType = selectedMovie?.contentType ?: preview.requestedContentType,
             catalogSourceId = selectedMovie?.item?.sourceId ?: preview.catalogSourceId,
             catalogItemId = selectedMovie?.item?.id ?: preview.catalogItemId,
@@ -172,8 +178,14 @@ internal fun ResolvedVideoPreview(preview: VideoPreviewPayload) {
             catalogYear = selectedMovie?.item?.year ?: preview.catalogYear,
         )) } },
         playbackHttpClient = client,
-        allowPlatformPlayer = preview.catalogSourceId == null,
-        originalLink = preview.originalUrl.takeIf { preview.catalogSourceId == null },
+        allowPlatformPlayer = false,
+        showPlaybackNotice = !socialPost,
+        fixedLandscapeViewport = hasCatalog || (!socialPost && preview.requestedContentType != MovieContentType.GENERAL_VIDEO),
+        playbackId = preview.playbackId,
+        retentionSelection = {
+            RetainedVideoSelection(preview.originalUrl, preview.catalogSourceId, selectedMovie, selectedOption)
+        },
+        originalLink = null,
         sourceOptionsUpdates = sourceUpdates,
         episodeOptions = episodes.map { VideoEpisodeOption(it.number, it.label, it.number == currentEpisode) },
         episodesLoading = episodesLoading,
@@ -213,31 +225,33 @@ internal fun ResolvedVideoPreview(preview: VideoPreviewPayload) {
             selectedMovie = it
             selectedOption = listedOptions[id]
         } },
-        resolveVideo = { requested, enhanced ->
-        com.constx.onvyra.security.PrivateMediaAccess.requireAllowed(
-            sourceId = selectedMovie?.item?.sourceId ?: preview.catalogSourceId, url = preview.originalUrl,
-        )
-        val source = if (enhanced && !cacheUse[0]) {
-            cacheUse[0] = true
-            findResolvedVideoPreview(preview.playbackId)
-        } else null
-        val current = withContext(Dispatchers.Main.immediate) { selectedMovie }
-        val chosen = withContext(Dispatchers.Main.immediate) { selectedOption }
-        (source ?: if (hasCatalog) {
-            val refreshed = if (chosen != null) movieResolver.resolveOption(chosen) else movieResolver.refresh(current?.item?.sourceId ?: preview.catalogSourceId!!,
-                current?.item?.id ?: preview.catalogItemId!!, current?.episode ?: preview.catalogEpisode,
-                current?.lineName ?: preview.catalogLine, current?.contentType ?: preview.requestedContentType)
-            withContext(Dispatchers.Main.immediate) { selectedMovie = refreshed }
-            refreshed.source
-        } else resolver.resolve(requested, enhanced = enhanced)).let {
+        resolveVideo = { requested, _ ->
+            val (current, chosen) = withContext(Dispatchers.Main.immediate) { selectedMovie to selectedOption }
             com.constx.onvyra.security.PrivateMediaAccess.requireAllowed(
-                sourceId = selectedMovie?.item?.sourceId ?: preview.catalogSourceId, url = it.url,
+                sourceId = current?.item?.sourceId ?: preview.catalogSourceId, url = preview.originalUrl,
+            )
+            val cached = if (!cacheUse[0]) {
+                cacheUse[0] = true
+                findResolvedVideoPreview(preview.playbackId)?.takeIf { it.kind == VideoPlaybackKind.DIRECT }
+            } else null
+            val source = cached ?: if (hasCatalog) {
+                val refreshed = if (chosen != null) movieResolver.resolveOption(chosen) else movieResolver.refresh(
+                    current?.item?.sourceId ?: preview.catalogSourceId!!,
+                    current?.item?.id ?: preview.catalogItemId!!, current?.episode ?: preview.catalogEpisode,
+                    current?.lineName ?: preview.catalogLine, current?.contentType ?: preview.requestedContentType,
+                )
+                withContext(Dispatchers.Main.immediate) { selectedMovie = refreshed }
+                refreshed.source
+            } else resolver.resolveDirect(requested)
+            require(source.kind == VideoPlaybackKind.DIRECT) { "未解析到可直接播放的无水印视频。" }
+            com.constx.onvyra.security.PrivateMediaAccess.requireAllowed(
+                sourceId = selectedMovie?.item?.sourceId ?: preview.catalogSourceId, url = source.url,
             )
             val contentType = current?.contentType ?: preview.requestedContentType
-            require(contentType == MovieContentType.GENERAL_VIDEO || !hasNonWorkLabel(it.title.orEmpty())) {
+            require(contentType == MovieContentType.GENERAL_VIDEO || !hasNonWorkLabel(source.title.orEmpty())) {
                 "该来源返回了解说、预告或剪辑，不能作为当前正片"
             }
-            if (it.title.isNullOrBlank() && !preview.title.isNullOrBlank()) it.copy(title = preview.title) else it
-        }
-    })
+            if (source.title.isNullOrBlank() && !preview.title.isNullOrBlank()) source.copy(title = preview.title) else source
+        },
+    )
 }

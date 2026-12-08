@@ -17,6 +17,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.UiController
 import androidx.test.espresso.ViewAction
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
@@ -72,7 +73,7 @@ class ResolvedVideoPreviewTest {
             val requestedUrl = "${server.url}/page"
             val resolver = VideoPreviewResolver(instrumentation.targetContext, OkHttpClient())
             val tool = createVideoResolveTool { url ->
-                resolver.resolve(VideoLink(url, VideoPlatform.OTHER), enhanced = true)
+                resolver.resolveDirect(VideoLink(url, VideoPlatform.OTHER))
             }
             val arguments = buildJsonObject { put("url", requestedUrl) }
             val output = tool.execute(arguments)
@@ -85,6 +86,7 @@ class ResolvedVideoPreviewTest {
             val extractionRequests = server.pageRequests.get()
             assertTrue("The tool did not fetch the real video page", extractionRequests > 0)
 
+            val userLink = "https://www.bilibili.com/video/BV1xx411c7mD"
             val message = UIMessage(
                 role = MessageRole.ASSISTANT,
                 parts = listOf(
@@ -94,12 +96,14 @@ class ResolvedVideoPreviewTest {
                         input = arguments.toString(),
                         output = output,
                     ),
-                    UIMessagePart.Text("视频已经解析，可以在聊天中播放。"),
+                    UIMessagePart.Text("视频已经解析，可以在聊天中播放。原链接 $userLink"),
                 ),
             )
             val node = MessageNode.of(message)
+            val userNode = MessageNode.of(UIMessage.user(userLink))
             val navigator = Navigator(mutableListOf())
             val shown = mutableStateOf(true)
+            val showResolvedReply = mutableStateOf(false)
             compose.setContent {
                 CompositionLocalProvider(
                     LocalSettings provides Settings(),
@@ -109,7 +113,12 @@ class ResolvedVideoPreviewTest {
                 ) {
                     MaterialExpressiveTheme {
                         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                            if (shown.value) ChatMessage(
+                            ChatMessage(
+                                node = userNode,
+                                onFork = {}, onRegenerate = {}, onEdit = {}, onShare = {},
+                                onDelete = {}, onUpdate = {},
+                            )
+                            if (shown.value && showResolvedReply.value) ChatMessage(
                                 node = node,
                                 onFork = {}, onRegenerate = {}, onEdit = {}, onShare = {},
                                 onDelete = {}, onUpdate = {},
@@ -118,12 +127,15 @@ class ResolvedVideoPreviewTest {
                     }
                 }
             }
+            compose.onNodeWithTag("inline-video-preview").assertDoesNotExist()
+            compose.runOnIdle { showResolvedReply.value = true }
             compose.waitUntil(15_000) {
                 compose.onAllNodesWithTag("inline-video-preview").fetchSemanticsNodes().size == 1
             }
             compose.onNodeWithTag("inline-video-preview").assertIsDisplayed()
             compose.waitForIdle()
             val nativeView = currentPlayerView()
+            onView(withTagValue(equalTo<Any>("inline-video-web-player"))).check(doesNotExist())
             val player = readMain { requireNotNull(nativeView.player) as ExoPlayer }
             compose.waitUntil(20_000) { readMain { player.playbackState == Player.STATE_READY } }
             assertEquals("${server.url}/clip.mp4", readMain { player.currentMediaItem?.localConfiguration?.uri.toString() })

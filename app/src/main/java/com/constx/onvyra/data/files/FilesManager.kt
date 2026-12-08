@@ -350,18 +350,15 @@ class FilesManager(
             emptyList()
         }
 
-        // 磁盘 -> 数据库：补录尚未登记的文件
-        var inserted = 0
-        val diskRelativePaths = HashSet<String>()
+        val unmatched = repository.listPaths(folder).associateByTo(HashMap()) { it.relativePath }
+        val missing = mutableListOf<ManagedFileEntity>()
         diskFiles.forEach { file ->
             val relativePath = "${folder}/${file.name}"
-            diskRelativePaths.add(relativePath)
-            val existing = repository.getByPath(relativePath)
-            if (existing == null) {
+            if (unmatched.remove(relativePath) == null && file.isFile) {
                 val now = System.currentTimeMillis()
                 val displayName = file.name
                 val mimeType = guessMimeType(file, displayName)
-                repository.insert(
+                missing.add(
                     ManagedFileEntity(
                         folder = folder,
                         relativePath = relativePath,
@@ -372,15 +369,14 @@ class FilesManager(
                         updatedAt = now,
                     )
                 )
-                inserted += 1
             }
         }
-
-        // 数据库 -> 磁盘：清理文件已不存在的孤儿记录
+        // A concurrent import may have registered a richer display name or MIME type.
+        val inserted = if (missing.isEmpty()) 0 else repository.insertMissing(missing)
         var removed = 0
-        repository.listByFolder(folder).first().forEach { entity ->
-            if (entity.relativePath !in diskRelativePaths && !getFile(entity).isFile) {
-                removed += repository.deleteByPath(entity.relativePath)
+        unmatched.values.forEach { record ->
+            if (!File(context.filesDir, record.relativePath).isFile) {
+                removed += repository.deleteUnchangedPath(folder, record)
             }
         }
 

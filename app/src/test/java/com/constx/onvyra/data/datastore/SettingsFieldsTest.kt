@@ -81,6 +81,8 @@ class SettingsFieldsTest {
         assertEquals(DEFAULT_AUTO_MODEL_ID, settings.fastModelId)
         assertEquals(DEFAULT_AUTO_MODEL_ID, settings.translateModeId)
         assertEquals(DEFAULT_AUTO_MODEL_ID, settings.compressModelId)
+        assertEquals(null, settings.agentWorkerModelId)
+        assertEquals(null, settings.agentSecondWorkerModelId)
         assertEquals(true, settings.autoCompressContext)
         assertEquals(0, settings.autoCompressContextTokenThreshold)
         assertEquals(DEFAULT_MODE_INJECTIONS, settings.modeInjections)
@@ -140,6 +142,27 @@ class SettingsFieldsTest {
     }
 
     @Test
+    fun `clearing one worker model leaves the other and the main model intact`() {
+        val preferences = mutablePreferencesOf().apply { putSettings(SAMPLE) }
+        val changed = SAMPLE.copy(agentWorkerModelId = null)
+        preferences.putSettings(changed, persisted = SAMPLE)
+
+        assertFalse(SettingsStore.AGENT_WORKER_MODEL in preferences)
+        assertEquals(SAMPLE.agentSecondWorkerModelId.toString(), preferences[SettingsStore.AGENT_SECOND_WORKER_MODEL])
+        assertEquals(changed, preferences.toSettings())
+    }
+
+    @Test
+    fun `older settings backups leave both worker models on follow chat`() {
+        val encoded = JsonInstant.encodeToString(SAMPLE)
+        val oldFields = JsonInstant.parseToJsonElement(encoded).jsonObject -
+            listOf("agentWorkerModelId", "agentSecondWorkerModelId")
+        val restored = JsonInstant.decodeFromString<Settings>(JsonObject(oldFields).toString())
+
+        assertEquals(SAMPLE.copy(agentWorkerModelId = null, agentSecondWorkerModelId = null), restored)
+    }
+
+    @Test
     fun `only changed fields are written`() {
         val preferences = mutablePreferencesOf().apply { putSettings(SAMPLE) }
         // 盘上的值故意和已落盘的那份不一致：没变的字段如果也被重写，它就会变回去
@@ -180,6 +203,8 @@ private val SAMPLE = Settings(
     ocrModelId = id(5),
     ocrPrompt = "ocr",
     compressModelId = id(6),
+    agentWorkerModelId = id(42),
+    agentSecondWorkerModelId = id(43),
     compressPrompt = "compress",
     autoCompressContext = false,
     autoCompressContextTokenThreshold = 258_000,
@@ -244,6 +269,8 @@ private val STORED_KEYS = setOf(
     "ocr_model",
     "ocr_prompt",
     "compress_model",
+    "agent_worker_model",
+    "agent_second_worker_model",
     "compress_prompt",
     "auto_compress_context",
     "auto_compress_context_token_threshold",

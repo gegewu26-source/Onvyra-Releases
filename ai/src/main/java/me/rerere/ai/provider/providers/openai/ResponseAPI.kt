@@ -30,6 +30,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.util.generationCapacityError
 import me.rerere.ai.provider.reasoningCapabilities
 import me.rerere.ai.provider.mergeReasoningCustomBody
 import me.rerere.ai.core.TokenUsage
@@ -141,6 +142,7 @@ class ResponseAPI(
                     response.code in setOf(400, 422) && bodyStr.contains("tool_choice", ignoreCase = true)) {
                     null
                 } else {
+                    response.generationCapacityError(bodyStr)?.let { throw it }
                     throw Exception("Failed to get response: ${response.code} $bodyStr")
                 }
             }
@@ -211,6 +213,7 @@ class ResponseAPI(
 
 
                 val bodyRaw = runCatching { response?.body?.string() }.getOrNull()
+                response?.generationCapacityError(bodyRaw)?.let { close(it); return }
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)

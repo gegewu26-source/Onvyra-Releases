@@ -6,7 +6,9 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -20,7 +22,9 @@ internal class NetDiskRangeFixture(initialPayload: ByteArray = payload(8 * 1024 
     @Volatile var etag: String = "\"fixture-a\""
     @Volatile var mode = Mode.RANGE
     @Volatile var delayPerBlockMs = 0L
+    @Volatile var concurrentTransferGate: CountDownLatch? = null
     @Volatile var rateLimitResponses = 1
+    @Volatile var initialRangeRejections: CountDownLatch? = null
     @Volatile var redirectTo: String? = null
     @Volatile var headStatus = 200
     val requests = CopyOnWriteArrayList<Seen>()
@@ -28,6 +32,10 @@ internal class NetDiskRangeFixture(initialPayload: ByteArray = payload(8 * 1024 
     val activeTransfers = AtomicInteger()
     val transferredBodyBytes = AtomicLong()
     val rateLimitsServed = AtomicInteger()
+    val lastRangeRejectionAt = AtomicLong()
+    val firstSuccessfulRangeAt = AtomicLong()
+    val completedTransfers = AtomicInteger()
+    val peakBeforeFirstCompletion = AtomicInteger()
     private val executor = Executors.newCachedThreadPool { Thread(it, "netdisk-range-fixture").apply { isDaemon = true } }
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = this@NetDiskRangeFixture.executor
@@ -86,13 +94,33 @@ internal class NetDiskRangeFixture(initialPayload: ByteArray = payload(8 * 1024 
             exchange.sendResponseHeaders(200, -1)
             return
         }
-        exchange.sendResponseHeaders(if (honorRange) 206 else 200, count.toLong())
         val isTransfer = count > 1024
+        val rejectionGate = initialRangeRejections
+        if (isTransfer && honorRange && rejectionGate != null &&
+            rateLimitsServed.getAndIncrement() < 8
+        ) {
+            rejectionGate.countDown()
+            rejectionGate.await(5, TimeUnit.SECONDS)
+            exchange.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
+            exchange.responseHeaders.set("Retry-After", "2")
+            val bodyBytes = "<html>Temporarily unavailable</html>".encodeToByteArray()
+            lastRangeRejectionAt.accumulateAndGet(System.nanoTime(), ::maxOf)
+            exchange.sendResponseHeaders(503, bodyBytes.size.toLong())
+            exchange.responseBody.write(bodyBytes)
+            return
+        }
+        exchange.sendResponseHeaders(if (honorRange) 206 else 200, count.toLong())
         if (isTransfer) {
+            firstSuccessfulRangeAt.compareAndSet(0, System.nanoTime())
             val active = activeTransfers.incrementAndGet()
             maxActiveTransfers.updateAndGet { previous -> maxOf(previous, active) }
+            if (completedTransfers.get() == 0) peakBeforeFirstCompletion.accumulateAndGet(active, ::maxOf)
         }
         try {
+            if (isTransfer) concurrentTransferGate?.let { gate ->
+                gate.countDown()
+                gate.await(5, TimeUnit.SECONDS)
+            }
             val limit = if (mode == Mode.TRUNCATED && isTransfer) maxOf(1, count / 2) else count
             var sent = 0
             while (sent < limit) {
@@ -103,6 +131,7 @@ internal class NetDiskRangeFixture(initialPayload: ByteArray = payload(8 * 1024 
                 sent += amount
                 if (delayPerBlockMs > 0 && isTransfer) Thread.sleep(delayPerBlockMs)
             }
+            if (isTransfer && sent == count) completedTransfers.incrementAndGet()
         } catch (_: IOException) {
             // Pausing/cancelling must close the real client connection.
         } catch (_: InterruptedException) {

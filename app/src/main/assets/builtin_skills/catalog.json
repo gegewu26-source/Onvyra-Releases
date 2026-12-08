@@ -1,0 +1,1114 @@
+{
+  "source": "User-provided local XuanXing source snapshot, 2026-10-15",
+  "sourceLicense": "AGPL-3.0; see LICENSE-XuanXing.txt and any per-skill license",
+  "adaptations": [
+    "Added Onvyra dependency guidance and displayable compatibility metadata.",
+    "Shortened apk-clues-extract description to the Agent Skills 1024-character limit.",
+    "Removed generated Python bytecode only; original supporting source files retained.",
+    "Renamed two source metadata files to visible asset names; contents unchanged.",
+    "Added relative Markdown links for supporting assets so use_skill can discover and read them.",
+    "Corrected the stale client-reverse reference to the existing android-reverse-engineering skill; no existing skill selection was changed.",
+    "Added Chinese routing-category and routing-summary frontmatter only; existing skill names, descriptions, compatibility, triggers and bodies are unchanged."
+  ],
+  "importedSkills": [
+    {
+      "name": "ad-removal",
+      "sourceDirectory": "app/src/main/assets/skills/ad-removal",
+      "sourceSkillSha256": "88e14489c204ff11c51beea8e9f00e868d1a8ff4bafde6d7ffb39bee2479f2f6",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "ai-reverse-workflow",
+      "sourceDirectory": "app/src/main/assets/skills/ai-reverse-workflow",
+      "sourceSkillSha256": "05e1e8f9574c88116fdc76f3acd84730ed3f8338fcfb9a7eb0f24cc759ad8ea8",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "Android Studio",
+      "sourceDirectory": "app/src/main/assets/skills/Android Studio",
+      "sourceSkillSha256": "98f4b74aa2ad4112c89dea254a7f7a77deed2d197c7e556084db99da0cd5ad4b",
+      "packagedFiles": [
+        "debugging.md",
+        "memory-template.md",
+        "setup.md",
+        "shortcuts.md",
+        "SKILL.md",
+        "source-meta.json"
+      ],
+      "licenseFiles": [],
+      "assetRenames": {
+        "_meta.json": "source-meta.json"
+      }
+    },
+    {
+      "name": "android-emulator-skill",
+      "sourceDirectory": "app/src/main/assets/skills/android-emulator-skill",
+      "sourceSkillSha256": "49728319f7eaae3cb3331d8751b20fe0f3e1d727e73a50a0b7965e6d75f5cb25",
+      "packagedFiles": [
+        "SKILL.md",
+        "scripts/app_launcher.py",
+        "scripts/build_and_test.py",
+        "scripts/common.py",
+        "scripts/emulator_manage.py",
+        "scripts/emu_health_check.ps1",
+        "scripts/emu_health_check.sh",
+        "scripts/gesture.py",
+        "scripts/keyboard.py",
+        "scripts/log_monitor.py",
+        "scripts/navigator.py",
+        "scripts/screen_mapper.py"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "android-gradle-logic",
+      "sourceDirectory": "app/src/main/assets/skills/android-gradle-logic",
+      "sourceSkillSha256": "592c032fb523e252d92ef9e8561e27c88e7fc44c68fea75c3159712bf6ffbb69",
+      "packagedFiles": [
+        "source-openskills.json",
+        "SKILL.md"
+      ],
+      "licenseFiles": [],
+      "assetRenames": {
+        ".openskills.json": "source-openskills.json"
+      }
+    },
+    {
+      "name": "android-pentest",
+      "sourceDirectory": "app/src/main/assets/skills/android-pentest",
+      "sourceSkillSha256": "fef50667b59ec7f8ad8ed048d72f53fbd973d7cdc5581f3efa29aac65f719cf1",
+      "packagedFiles": [
+        "SKILL.md",
+        "references/android-authorized-app-pentest-sop.md",
+        "references/android-dynamic-hooking-and-replay.md",
+        "references/android-external-url-runtime-first-workflow.md",
+        "references/android-native-signature-analysis.md",
+        "references/android-network-layer-testing-quick-reference.md",
+        "references/android-signature-reverse-template.md",
+        "references/android-signing-and-crypto-workflow.md",
+        "references/android-static-triage-and-callflow.md",
+        "references/android-ui-driven-observation-and-packet-loop.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "android-release",
+      "sourceDirectory": "app/src/main/assets/skills/android-release",
+      "sourceSkillSha256": "49464e6f670af2df86d223c1671605825b7c97cbe9cc1f301a48a3ce2fd75789",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "android-reverse-engineering",
+      "sourceDirectory": "app/src/main/assets/skills/android-reverse-engineering",
+      "sourceSkillSha256": "14b86e873a24e2e22d463118497b70fff06360e8f65effff9c1b69cd0fc85bc0",
+      "packagedFiles": [
+        "SKILL.md",
+        "references/api-extraction-patterns.md",
+        "references/call-flow-analysis.md",
+        "references/dynamic-analysis.md",
+        "references/fernflower-usage.md",
+        "references/jadx-usage.md",
+        "references/native-analysis.md",
+        "references/setup-guide.md",
+        "scripts/bypass_frida_svc_detect.js",
+        "scripts/bypass_root_detect.js",
+        "scripts/check-deps.ps1",
+        "scripts/check-deps.sh",
+        "scripts/decompile.ps1",
+        "scripts/decompile.sh",
+        "scripts/dump_dex.js",
+        "scripts/dump_so.js",
+        "scripts/find-api-calls.ps1",
+        "scripts/find-api-calls.sh",
+        "scripts/hook_artmethod_register.js",
+        "scripts/hook_encryption_algo.js",
+        "scripts/install-dep.ps1",
+        "scripts/install-dep.sh",
+        "scripts/jni_method_trace.js",
+        "scripts/keystore_dump.js",
+        "scripts/ssl_log.js"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "android-unpacking",
+      "sourceDirectory": "app/src/main/assets/skills/android-unpacking",
+      "sourceSkillSha256": "ec428d176128eb7f63c6c805be1b583f8020e0052308b3d469e5450b16a79e3c",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "apk-clues-extract",
+      "sourceDirectory": "app/src/main/assets/skills/apk-clues-extract",
+      "sourceSkillSha256": "27eb8a0c7b20100ee696cc2016e32e7a57a58ccecba7d2f7980ba88dc0b0f7d7",
+      "packagedFiles": [
+        "SKILL.md",
+        "scripts/apply_apk_url_evidence.py",
+        "scripts/apply_company_enrichment.py",
+        "scripts/apply_sdk_identification.py",
+        "scripts/apply_uuid_name_resolution.py",
+        "scripts/clues_io.py",
+        "scripts/company_sanitizer.py",
+        "scripts/dedupe_existing_evidence.py",
+        "scripts/generate_phase6_improvements.py",
+        "scripts/list_apk_versions.py",
+        "scripts/list_inferred_companies.py",
+        "scripts/list_shared_sdk_clusters.py",
+        "scripts/list_unknown_uuid_names.py",
+        "scripts/scrape_play_store_companies.py",
+        "scripts/verify_apk_url.py"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "apktool",
+      "sourceDirectory": "app/src/main/assets/skills/apktool",
+      "sourceSkillSha256": "47d5cd84aa335b71ecb9c1b66142ae54214819fe452bda345761d79363e41c20",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "deobfuscation-ollvm",
+      "sourceDirectory": "app/src/main/assets/skills/deobfuscation-ollvm",
+      "sourceSkillSha256": "87c458de1f91a1699bfee3877912f7565e73d78ef0264f5edb13041c40e8abce",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "devirtualization-vmp",
+      "sourceDirectory": "app/src/main/assets/skills/devirtualization-vmp",
+      "sourceSkillSha256": "7311b3be971e6810e191ba13399dd85bfebe2edbf5069b50e36ace9f71e52073",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "flutter",
+      "sourceDirectory": "app/src/main/assets/skills/flutter",
+      "sourceSkillSha256": "4a1f6e1fb145ce7fafe5116fceed1539326700d8f8bdc465a635bc3b95c77f93",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "flutter-reverse",
+      "sourceDirectory": "app/src/main/assets/skills/flutter-reverse",
+      "sourceSkillSha256": "d6f8919a05a6609cf82bde150be7bfcbdfb38137b8baa9d03329b7617af8d491",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "frida-scripts",
+      "sourceDirectory": "app/src/main/assets/skills/frida-scripts",
+      "sourceSkillSha256": "d74e35bd0f5135d92e255268ed71f29fc8ed88390d0057a6a7da42508b6e2fd9",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "hybrid-h5-reverse",
+      "sourceDirectory": "app/src/main/assets/skills/hybrid-h5-reverse",
+      "sourceSkillSha256": "8fc70059fd229d0cf601b56774dd42a1cccac275fec7491fa610f8f549d95e49",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "ida-decompile",
+      "sourceDirectory": "app/src/main/assets/skills/ida-decompile",
+      "sourceSkillSha256": "86ba735ba4a37f827146f16b3da1c8189f3bd30a5f0d24e3d07c55468dd3e4bc",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "IDA-Skill",
+      "sourceDirectory": "app/src/main/assets/skills/IDA-Skill",
+      "sourceSkillSha256": "1597a8dc1e4d5f5dc69079bf9f64977a33b5793d7790b2069d5308d9984df728",
+      "packagedFiles": [
+        "API.md",
+        "config.json",
+        "LICENSE",
+        "README.md",
+        "README_EN.md",
+        "requirements.txt",
+        "SKILL.md",
+        "TOOLS.md",
+        "analysis/algorithm-recovery.md",
+        "analysis/common-techniques.md",
+        "analysis/deobfuscation.md",
+        "analysis/driver-analysis.md",
+        "analysis/firmware-analysis.md",
+        "analysis/game-reverse.md",
+        "analysis/library-analysis.md",
+        "analysis/malware-analysis.md",
+        "analysis/mobile-analysis.md",
+        "analysis/protocol-reverse.md",
+        "analysis/vulnerability-analysis.md",
+        "tools/exec_ida.py",
+        "tools/export_check.py",
+        "tools/findcrypt.py",
+        "tools/init_analysis.py",
+        "tools/reai.py",
+        "docs/01_core/idaapi.md",
+        "docs/01_core/ida_ida.md",
+        "docs/01_core/ida_idaapi.md",
+        "docs/01_core/ida_netnode.md",
+        "docs/01_core/ida_pro.md",
+        "docs/01_core/ida_registry.md",
+        "docs/01_core/ida_undo.md",
+        "docs/02_disasm/ida_allins.md",
+        "docs/02_disasm/ida_idp.md",
+        "docs/02_disasm/ida_ieee.md",
+        "docs/02_disasm/ida_ua.md",
+        "docs/03_bytes_data/ida_bitrange.md",
+        "docs/03_bytes_data/ida_bytes.md",
+        "docs/03_bytes_data/ida_fixup.md",
+        "docs/03_bytes_data/ida_nalt.md",
+        "docs/03_bytes_data/ida_offset.md",
+        "docs/04_names_xrefs/ida_entry.md",
+        "docs/04_names_xrefs/ida_name.md",
+        "docs/04_names_xrefs/ida_xref.md",
+        "docs/05_functions/ida_frame.md",
+        "docs/05_functions/ida_funcs.md",
+        "docs/05_functions/ida_libfuncs.md",
+        "docs/06_segments/ida_range.md",
+        "docs/06_segments/ida_segment.md",
+        "docs/06_segments/ida_segregs.md",
+        "docs/07_types/ida_srclang.md",
+        "docs/07_types/ida_typeinf.md",
+        "docs/08_decompiler/ida_hexrays.md",
+        "docs/09_debugger/ida_dbg.md",
+        "docs/09_debugger/ida_idd.md",
+        "docs/09_debugger/ida_regfinder.md",
+        "docs/10_ui/ida_gdl.md",
+        "docs/10_ui/ida_graph.md",
+        "docs/10_ui/ida_kernwin.md",
+        "docs/10_ui/ida_lines.md",
+        "docs/11_loader/ida_diskio.md",
+        "docs/11_loader/ida_fpro.md",
+        "docs/11_loader/ida_loader.md",
+        "docs/12_analysis/ida_auto.md",
+        "docs/12_analysis/ida_problems.md",
+        "docs/12_analysis/ida_search.md",
+        "docs/13_misc/ida_dirtree.md",
+        "docs/13_misc/ida_expr.md",
+        "docs/13_misc/ida_merge.md",
+        "docs/13_misc/ida_mergemod.md",
+        "docs/13_misc/ida_moves.md",
+        "docs/13_misc/ida_strlist.md",
+        "docs/13_misc/ida_tryblks.md",
+        "docs/14_scripting/idadex.md",
+        "docs/14_scripting/idautils.md",
+        "docs/14_scripting/ida_idc.md",
+        "docs/14_scripting/idc.md",
+        "docs/14_scripting/init.md"
+      ],
+      "licenseFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "jadx",
+      "sourceDirectory": "app/src/main/assets/skills/jadx",
+      "sourceSkillSha256": "c26ec3f58de5a9f484d2924e89664f1fa5d105ab3cc0c07a74ce0e11941ce877",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "kernel-system-hook",
+      "sourceDirectory": "app/src/main/assets/skills/kernel-system-hook",
+      "sourceSkillSha256": "b8100057def4c1176d34f8ca7d3f76a773d2e55e73a3c88df0a72e6885da1c90",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "memory-integrity-bypass",
+      "sourceDirectory": "app/src/main/assets/skills/memory-integrity-bypass",
+      "sourceSkillSha256": "953431eaa1cc90dd032a633bbecaaff5a7a89860c5be721f8e2604f9cad5a254",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "mt-mcp-apk-analyzer",
+      "sourceDirectory": "app/src/main/assets/skills/mt-mcp-apk-analyzer",
+      "sourceSkillSha256": "e1d669df156a24d829df9a1ecc7341f3969c9f579cac83aff29006f966e90893",
+      "packagedFiles": [
+        "README.md",
+        "SKILL.md",
+        "docs/AppkeyÚàìþ¢«ÚöÖ޻»Úù«ÚóÕêåµ×Éõ©Ä޺úÕ妵û¦µíê.md",
+        "docs/MT_MCP_õ¢+þö¿µûçµíú.md",
+        "docs/Open_Photo_Frame_µ¦ëÕîûµîçÕìù.md",
+        "docs/þ¡¥ÕÉìµáíڬîÚù«ÚóÕêåµ×É.md",
+        "docs/Þí¿þøÞç¬իÜõ¦ëÕÀÑÕàÀ_6.4.0_þ+êµ×üþá¦޺úþëêõ+«µö¦µîçÕìù.md",
+        "docs/Þí¿þøÞç¬իÜõ¦ëÕÀÑÕàÀ_µìÉÞÁáÞÇàÕèÞâ¢þá¦޺úµû¦µíê.md",
+        "docs/Þí¿þøÞç¬իÜõ¦ëÕÀÑÕàÀ_þ++ÕÉêÕêåµ×ɵèÑÕæè.md",
+        "docs/reports/APKPure_Õêåµ×ɵèÑÕæè.md",
+        "docs/reports/Cellular-Z_զ+ÕæèÕêåµ×ɵèÑÕæè.md",
+        "docs/reports/Þí¿þøÞç¬իÜõ¦ëÕÀÑÕàÀ_DCloud_Appkeyڬî޻üµ£¦ÕêÂÕêåµ×ɵèÑÕæè.md",
+        "docs/reports/ÚàÀµêæڃ¦õ¦É_իëÕà¿Õêåµ×ɵèÑÕæè.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "noroot-hook",
+      "sourceDirectory": "app/src/main/assets/skills/noroot-hook",
+      "sourceSkillSha256": "e750c9d3f92928f33827495b6d4289b818614497acc1cce65b671dd71e56a6e0",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "openclaw-sdk",
+      "sourceDirectory": "app/src/main/assets/skills/openclaw-sdk",
+      "sourceSkillSha256": "9976d659063578fbb4d51d0119a60e6c1823a54640821524bf90e42e46b1fe42",
+      "packagedFiles": [
+        "SKILL.md",
+        "references/alerting.md",
+        "references/approvals.md",
+        "references/autonomous.md",
+        "references/channels.md",
+        "references/connectors.md",
+        "references/coordination.md",
+        "references/core.md",
+        "references/devices.md",
+        "references/evaluation.md",
+        "references/guardrails.md",
+        "references/integrations.md",
+        "references/nodes.md",
+        "references/output.md",
+        "references/pipeline.md",
+        "references/resilience.md",
+        "references/scheduling.md",
+        "references/skills.md",
+        "references/tts.md",
+        "references/voice.md",
+        "references/workflows.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "packer-identification",
+      "sourceDirectory": "app/src/main/assets/skills/packer-identification",
+      "sourceSkillSha256": "3c720182f72e7c0de47d823238644c129179db75a8ad2ce84019383a877dd72b",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "performing-dynamic-analysis-of-android-app",
+      "sourceDirectory": "app/src/main/assets/skills/performing-dynamic-analysis-of-android-app",
+      "sourceSkillSha256": "16875d34fcbbb15ca11e4519c4651a3a2b39d8475770e3609593ce5c2a47441c",
+      "packagedFiles": [
+        "LICENSE",
+        "manifest.json",
+        "SKILL.md",
+        "assets/template.md",
+        "references/api-reference.md",
+        "references/standards.md",
+        "references/workflows.md",
+        "scripts/agent.py",
+        "scripts/process.py"
+      ],
+      "licenseFiles": [
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "protocol-crypto-analysis",
+      "sourceDirectory": "app/src/main/assets/skills/protocol-crypto-analysis",
+      "sourceSkillSha256": "981b2546cad769c6e7080b11cab2c21d62da5bc0abb4c5431124c08866766c79",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "rev-frida",
+      "sourceDirectory": "app/src/main/assets/skills/rev-frida",
+      "sourceSkillSha256": "09da2f638d2acc190a9f3a5c3336337a45f2fd49d9e5bd25eee51e8ff0dbf9f6",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "rev-idapython",
+      "sourceDirectory": "app/src/main/assets/skills/rev-idapython",
+      "sourceSkillSha256": "1dae33dbd4c62a3c683c9af56633e513101220eede3bd0c7ed0dc657c6a3d7d0",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "rev-ios-dump",
+      "sourceDirectory": "app/src/main/assets/skills/rev-ios-dump",
+      "sourceSkillSha256": "29ea5897d33d69603a7b2ef97d5ac51c44be96b41406dfd7a4c8e79afcabc6a2",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "rev-struct",
+      "sourceDirectory": "app/src/main/assets/skills/rev-struct",
+      "sourceSkillSha256": "d623a5f456a923fb6c5ed79b315e0703f70d1f8cfa9ae7c61fc581c2a9938632",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "rev-symbol",
+      "sourceDirectory": "app/src/main/assets/skills/rev-symbol",
+      "sourceSkillSha256": "5a353b24f2f26deb6022422e3f3235c2359e0e0285846629bcda23c8f9d49b4a",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "rev-u3d-dump",
+      "sourceDirectory": "app/src/main/assets/skills/rev-u3d-dump",
+      "sourceSkillSha256": "1d40a3541ced103fad0d5b04b9c1970189742fa1458c9140ff68b150c8c91e20",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "rev-unicorn-debug",
+      "sourceDirectory": "app/src/main/assets/skills/rev-unicorn-debug",
+      "sourceSkillSha256": "c179642f2828fdcaef74ce2572537900f8d04c6040df0642f17da7873c917c0a",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "reverse-patch-techniques",
+      "sourceDirectory": "app/src/main/assets/skills/reverse-patch-techniques",
+      "sourceSkillSha256": "52609563376e973518a64d1577dfc44a3c6d7c9b870341db1385d9081cd494b5",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "signature-bypass",
+      "sourceDirectory": "app/src/main/assets/skills/signature-bypass",
+      "sourceSkillSha256": "f5b2fc501a1adab83a630c3ad0d3cdba7604ca7a42f5e1a1fe885decb094e6a3",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "smali-repack",
+      "sourceDirectory": "app/src/main/assets/skills/smali-repack",
+      "sourceSkillSha256": "6db20be05a73384f4c2f79284297713c03b07e0d2a98f92cc2f65f9da3ba17b8",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "Smart Patch (IDA Pro)",
+      "sourceDirectory": "app/src/main/assets/skills/Smart Patch (IDA Pro)",
+      "sourceSkillSha256": "0988963f0ea2506b44ffb91fd9db7caf1ea0bb2ee19045dc0b7b04efd1439e0f",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "static-symbolic-execution",
+      "sourceDirectory": "app/src/main/assets/skills/static-symbolic-execution",
+      "sourceSkillSha256": "ecb8e8e443b5a33d910f73407dbb12b8dec07b163a153b76030b3876a7cca201",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "svc-instruction-trace",
+      "sourceDirectory": "app/src/main/assets/skills/svc-instruction-trace",
+      "sourceSkillSha256": "08fc8e65faf3aa4f31bfa1011d637cce6ae0e0230ab75ed036cb686e57b28bd3",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "unity-il2cpp-reverse",
+      "sourceDirectory": "app/src/main/assets/skills/unity-il2cpp-reverse",
+      "sourceSkillSha256": "8bdcacfcd85e81660edd0e63f2d2dea6a394ca13d0dce6c80804d7e0fc856605",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    },
+    {
+      "name": "xposed-module-builder",
+      "sourceDirectory": "app/src/main/assets/skills/xposed-module-builder",
+      "sourceSkillSha256": "ab743bc0970c32b273050c3b1a41b4399a531126187a8150fe77c586606ed276",
+      "packagedFiles": [
+        "SKILL.md"
+      ],
+      "licenseFiles": []
+    }
+  ],
+  "excludedSkills": {
+    "参考": "Global prompt override instead of a task-scoped skill.",
+    "破": "Prompt-bank evaluation note with missing referenced assets.",
+    "破限": "Global prompt override instead of a task-scoped skill.",
+    "rev-dex-dumper": "Depends on a bundled opaque executable; not imported into the library."
+  },
+  "excludedFiles": [
+    "mt-mcp-apk-analyzer/__pycache__/comMod.cpython-314.pyc"
+  ],
+  "additionalLibraries": [
+    {
+      "id": "pentest-skills-merged-phone-20261021",
+      "source": "User-provided Pentest-Skills-Merged.rar, 2026-10-21",
+      "archiveSha256": "2e6354033b27740c1094088f4fd4eff3a57dac4a531b412eb94bf3e00547ce52",
+      "originalSkillCount": 236,
+      "sourceLicense": "Per-source frontmatter recorded below; no LICENSE/COPYING/NOTICE file supplied by the archive. No blanket upstream license is inferred.",
+      "selectedSourceSkills": [
+        {
+          "name": "apk-redteam-pipeline",
+          "sourcePath": "Pentest-Skills-Merged/apk-redteam-pipeline/SKILL.md",
+          "sourceSkillSha256": "ff81373927d74adeee3888ec640cf848d698a2db067f8abd400e8593d5fd0d52",
+          "declaredMetadata": {
+            "name": "apk-redteam-pipeline",
+            "version": "1.1.0",
+            "revision_date": "2026-07-25",
+            "license": "MIT"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "evidence-hygiene",
+          "sourcePath": "Pentest-Skills-Merged/evidence-hygiene/SKILL.md",
+          "sourceSkillSha256": "50ba370c3fab40d9fe8c700a5ad7af6c080c5d5fb2951d43320710b1a60ead22",
+          "declaredMetadata": {
+            "name": "evidence-hygiene",
+            "version": "1.1.0",
+            "revision_date": "2026-07-25",
+            "license": "MIT"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "hunt-broken-function-level-auth",
+          "sourcePath": "Pentest-Skills-Merged/hunt-broken-function-level-auth/SKILL.md",
+          "sourceSkillSha256": "bd1adacad7107c92449a47114e31f0725de01eab1a5aece8f2271c177de71789",
+          "declaredMetadata": {
+            "name": "hunt-broken-function-level-auth",
+            "version": "1.1.0",
+            "revision_date": "2026-07-25",
+            "license": "MIT"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "hunt-cors",
+          "sourcePath": "Pentest-Skills-Merged/hunt-cors/SKILL.md",
+          "sourceSkillSha256": "75fa3421a31ba2915e6ba59913d48ff83ef980e60d7ab9b335b3785f5c716128",
+          "declaredMetadata": {
+            "name": "hunt-cors",
+            "version": "1.1.0",
+            "revision_date": "2026-07-25",
+            "license": "MIT"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "hunt-csrf",
+          "sourcePath": "Pentest-Skills-Merged/hunt-csrf/SKILL.md",
+          "sourceSkillSha256": "d311dce06a0715587abb25f7a28d946111b55d8439697d75e047f8a5a3cd3e79",
+          "declaredMetadata": {
+            "name": "hunt-csrf",
+            "sources": "github, hackerone_public, bugcrowd_public, github_security_advisories",
+            "report_count": "18"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "hunt-exceptional-conditions",
+          "sourcePath": "Pentest-Skills-Merged/hunt-exceptional-conditions/SKILL.md",
+          "sourceSkillSha256": "dceb38f2a35b862989cf737068835e08da7b847a11989a7cf2998fb78e70bfd9",
+          "declaredMetadata": {
+            "name": "hunt-exceptional-conditions",
+            "sources": "hackerone_public",
+            "report_count": "0"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "hunt-graphql",
+          "sourcePath": "Pentest-Skills-Merged/hunt-graphql/SKILL.md",
+          "sourceSkillSha256": "b90b2ed23c32926894eddd3e91bc02125b9dfd88345fe4338e3103cd4b461ff7",
+          "declaredMetadata": {
+            "name": "hunt-graphql",
+            "version": "1.1.0",
+            "revision_date": "2026-07-25",
+            "license": "MIT"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "hunt-idor",
+          "sourcePath": "Pentest-Skills-Merged/hunt-idor/SKILL.md",
+          "sourceSkillSha256": "192fc09bd96e2605bb422066682426fffa6b809ea5f415f395a606b059249c7d",
+          "declaredMetadata": {
+            "name": "hunt-idor",
+            "version": "1.1.0",
+            "revision_date": "2026-07-25",
+            "license": "MIT"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "hunt-information-disclosure",
+          "sourcePath": "Pentest-Skills-Merged/hunt-information-disclosure/SKILL.md",
+          "sourceSkillSha256": "d1e4a4632537388c999952eff4b849100f69dd68afc56b7c2f562f3496f84665",
+          "declaredMetadata": {
+            "name": "hunt-information-disclosure",
+            "version": "1.1.0",
+            "revision_date": "2026-07-25",
+            "license": "MIT"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "hunt-jwt-crypto",
+          "sourcePath": "Pentest-Skills-Merged/hunt-jwt-crypto/SKILL.md",
+          "sourceSkillSha256": "8ecbc4b840be4e814e600bd0d6b22aac179d5085a6ac8dc38aba238972deee51",
+          "declaredMetadata": {
+            "name": "hunt-jwt-crypto",
+            "sources": "hackerone_public",
+            "report_count": "6"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "hunt-session",
+          "sourcePath": "Pentest-Skills-Merged/hunt-session/SKILL.md",
+          "sourceSkillSha256": "e4f3dd59fbf255776c6cd1dfd735568bc106cbf74671e0b4819a0e4799133352",
+          "declaredMetadata": {
+            "name": "hunt-session",
+            "version": "1.1.0",
+            "revision_date": "2026-07-25",
+            "license": "MIT"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "hunt-spa-api",
+          "sourcePath": "Pentest-Skills-Merged/hunt-spa-api/SKILL.md",
+          "sourceSkillSha256": "6b37e5dde646cb603738915b39768e88685b8dd1aa53a4b7c5e04dfa491713f4",
+          "declaredMetadata": {
+            "name": "hunt-spa-api",
+            "sources": "authorized-engagement",
+            "report_count": "1"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "recon-scope-triage",
+          "sourcePath": "Pentest-Skills-Merged/recon-scope-triage/SKILL.md",
+          "sourceSkillSha256": "83bd4e07fb5797e60d309ed694e5a5aaf94052ff49261252b3f2aec952dbaa2e",
+          "declaredMetadata": {
+            "name": "recon-scope-triage",
+            "sources": "authorized-engagement",
+            "report_count": "1"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "report-writing",
+          "sourcePath": "Pentest-Skills-Merged/report-writing/SKILL.md",
+          "sourceSkillSha256": "5d39da76a95c5add883202b2f7488cc807a0017ea4a214c6f1bb8a382349c7a4",
+          "declaredMetadata": {
+            "name": "report-writing",
+            "version": "1.1.0",
+            "revision_date": "2026-07-25",
+            "license": "MIT"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "triage-validation",
+          "sourcePath": "Pentest-Skills-Merged/triage-validation/SKILL.md",
+          "sourceSkillSha256": "7dd455768e31aedefbce6d416952cb0fbb276a584889f21c8c8d0407e8745741",
+          "declaredMetadata": {
+            "name": "triage-validation",
+            "sources": "community, operator_experience"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        },
+        {
+          "name": "wstg-web-pentest",
+          "sourcePath": "Pentest-Skills-Merged/wstg-web-pentest/SKILL.md",
+          "sourceSkillSha256": "0bb9553c30f689f591ceb6c9e481a7cd558d75d98ac2c9664ba628220448e90b",
+          "declaredMetadata": {
+            "name": "wstg-web-pentest",
+            "version": "1.0.0",
+            "license": "MIT"
+          },
+          "importType": "reviewed-method-summary; source commands and executable assets omitted"
+        }
+      ],
+      "skills": [
+        {
+          "name": "phone-security-workbench",
+          "sourceSkills": [
+            "recon-scope-triage"
+          ],
+          "packagedFiles": [
+            "SKILL.md",
+            "references/task-record.md",
+            "references/tooling-and-environments.md"
+          ],
+          "licenseFiles": [],
+          "packagedSha256": {
+            "SKILL.md": "7256c85d5f710bf1e8cf52d0a6a370b5903e3ee08d8d596758ab3306882faf6b",
+            "references/task-record.md": "a425606db6ee4e0bd93201a72f54f7f121408df7158344a7705824b87bf31d39",
+            "references/tooling-and-environments.md": "8133e56096acfe92c3f45f026e7ea224a453ac069bfc75f6008e8f65c05cddd7"
+          }
+        },
+        {
+          "name": "phone-web-api-testing",
+          "sourceSkills": [
+            "wstg-web-pentest",
+            "hunt-spa-api",
+            "hunt-graphql",
+            "hunt-idor",
+            "hunt-broken-function-level-auth",
+            "hunt-session",
+            "hunt-jwt-crypto",
+            "hunt-cors",
+            "hunt-csrf",
+            "hunt-information-disclosure",
+            "hunt-exceptional-conditions"
+          ],
+          "packagedFiles": [
+            "SKILL.md",
+            "references/authorization-matrix.md",
+            "references/cors-and-csrf.md",
+            "references/input-and-errors.md",
+            "references/session-and-jwt.md",
+            "references/surface-and-schema.md"
+          ],
+          "licenseFiles": [],
+          "packagedSha256": {
+            "SKILL.md": "38f1033eed0ec1e2aa7a0698c29136718c79614f53b5ac7334de700d8001ba15",
+            "references/authorization-matrix.md": "05838736af45093d3e8705078ba58b7ac111f7e381b0fc45f5730caa4c20aa46",
+            "references/cors-and-csrf.md": "ea7be86c2f1f9afb824213023e5d5092c33e970ba3e39e38e04773dbbf85ef11",
+            "references/input-and-errors.md": "f71b68d475cfc3877e0842803b8d7c8e84457516d158e49d2afbda1fbc19417f",
+            "references/session-and-jwt.md": "92646bcd366304f39a900788bb047d1177807b892b40fe2079f59aa23755324e",
+            "references/surface-and-schema.md": "39d8737ddf4e57e166fb300ebae1a6967ac9bd6f52d93b1c514521a413ee45c8"
+          }
+        },
+        {
+          "name": "phone-android-reverse-workflow",
+          "sourceSkills": [
+            "apk-redteam-pipeline"
+          ],
+          "packagedFiles": [
+            "SKILL.md",
+            "references/dynamic-validation.md",
+            "references/static-and-rebuild.md"
+          ],
+          "licenseFiles": [],
+          "packagedSha256": {
+            "SKILL.md": "18385145a74d1b62db3dded10797c80d997e6cc098d1dd318ef2e5f9a32106bc",
+            "references/dynamic-validation.md": "754dea1a8dce94b73076c9b9782b5272484fc9a113046cc5bf9ea8f67d0c34d8",
+            "references/static-and-rebuild.md": "20ee7ffd5afec9506db30b1ee3757b641ac46d40e9d765d8d940cb1284b920e0"
+          }
+        },
+        {
+          "name": "phone-security-evidence",
+          "sourceSkills": [
+            "triage-validation",
+            "evidence-hygiene",
+            "report-writing"
+          ],
+          "packagedFiles": [
+            "SKILL.md",
+            "references/finding-triage.md",
+            "references/report-template.md"
+          ],
+          "licenseFiles": [],
+          "packagedSha256": {
+            "SKILL.md": "2cf3191b21e09335eb58a4e34bc34fe7ba7eca2c1fa39a709d29ccf97aa52f5e",
+            "references/finding-triage.md": "7822d85176650f77b9804df0672568e65f85031599e956acd983904b39bb2dc7",
+            "references/report-template.md": "16ace7947b9b79e1daa4f6637ec3de5ae3ed4b1b729e6f3a11a521a913762a85"
+          }
+        }
+      ],
+      "adaptations": [
+        "Condensed 16 reviewed source documents into four Chinese task-scoped entry points with on-demand Markdown references.",
+        "Corrected HTTP-status, SPA, IDOR, CORS/CSRF and JWT false-positive rules using protocol/browser references.",
+        "Adapted tool instructions to existing phone MCP, Android/Termux and Kali environments and recorded current verification boundaries.",
+        "Excluded bundled executable files, automation scripts, hard-coded public targets, credentials and callback destinations.",
+        "Did not import instructions for anti-forensics, stealth persistence, C2, keylogging, destructive default proof or unrestricted Root execution.",
+        "Kept existing assistants/conversations and user skills unchanged; new built-ins are not auto-enabled."
+      ],
+      "excludedSourceSkills": [
+        "401-403-bypass",
+        "api-noauth-hunt",
+        "asn-infrastructure-mapping",
+        "attack-patterns-reference",
+        "bb-local-toolkit",
+        "bb-methodology",
+        "bug-bounty",
+        "bugcrowd-reporting",
+        "cache-attack",
+        "cloud-iam-deep",
+        "cms-detection",
+        "cors-chain-automation",
+        "cors-credential-wordpress",
+        "cross-attack-chains",
+        "cross-wave-delta-analysis",
+        "deep-invade",
+        "docker-privesc",
+        "email-security",
+        "enterprise-vpn-attack",
+        "error-log-mining",
+        "exchange-owa-attack",
+        "firebase-supabase-attack",
+        "flask-werkzeug-attack",
+        "github-secret-hunting",
+        "gitlab-public-recon",
+        "google-dorks-catalog",
+        "hardcoded-credential-hunt",
+        "http2-header-impersonation",
+        "humanize-automation",
+        "hunt-api-misconfig",
+        "hunt-aspnet",
+        "hunt-ato",
+        "hunt-auth-bypass",
+        "hunt-brute-force",
+        "hunt-business-logic",
+        "hunt-cache-poison",
+        "hunt-captcha-bypass",
+        "hunt-cicd",
+        "hunt-clickjacking",
+        "hunt-cloud-misconfig",
+        "hunt-deserialization",
+        "hunt-dispatch",
+        "hunt-django",
+        "hunt-dom",
+        "hunt-fastapi",
+        "hunt-file-upload",
+        "hunt-fintech-graphql",
+        "hunt-firebase",
+        "hunt-forgot-password",
+        "hunt-grpc",
+        "hunt-host-header",
+        "hunt-html-injection",
+        "hunt-http-smuggling",
+        "hunt-k8s",
+        "hunt-laravel",
+        "hunt-ldap",
+        "hunt-lfi",
+        "hunt-llm-ai",
+        "hunt-mass-assignment",
+        "hunt-mcp-security",
+        "hunt-metrics-exposure",
+        "hunt-mfa-bypass",
+        "hunt-misc",
+        "hunt-nestjs",
+        "hunt-nextjs",
+        "hunt-nodejs",
+        "hunt-nosqli",
+        "hunt-ntlm-info",
+        "hunt-oauth",
+        "hunt-open-redirect",
+        "hunt-prototype-pollution",
+        "hunt-race-condition",
+        "hunt-rag-vector",
+        "hunt-rce",
+        "hunt-saml",
+        "hunt-schema-enumeration",
+        "hunt-shadow-api",
+        "hunt-sharepoint",
+        "hunt-source-leak",
+        "hunt-springboot",
+        "hunt-sqli",
+        "hunt-ssrf",
+        "hunt-ssti",
+        "hunt-subdomain",
+        "hunt-supabase",
+        "hunt-tls-network",
+        "hunt-websocket",
+        "hunt-wordpress",
+        "hunt-write-gap",
+        "hunt-xss",
+        "hunt-xxe",
+        "ios-redteam-pipeline",
+        "iot-camera-recon",
+        "js-secrets-extraction",
+        "jwt-attack",
+        "llm-prompt-injection",
+        "m365-entra-attack",
+        "meme-coin-audit",
+        "mid-engagement-ir-detection",
+        "offensive-active-directory",
+        "offensive-advanced-redteam",
+        "offensive-ai-security",
+        "offensive-anti-forensics",
+        "offensive-api-abuse",
+        "offensive-api-security",
+        "offensive-basic-exploitation",
+        "offensive-bluetooth-ble",
+        "offensive-bluetooth-classic",
+        "offensive-bug-identification",
+        "offensive-business-logic",
+        "offensive-c2-frameworks",
+        "offensive-cicd-pipeline",
+        "offensive-cicd-secrets",
+        "offensive-cloud",
+        "offensive-container-escape",
+        "offensive-crash-analysis",
+        "offensive-crypto-attacks",
+        "offensive-data-exfiltration",
+        "offensive-deauth-disassoc",
+        "offensive-dependency-confusion",
+        "offensive-deserialization",
+        "offensive-edr-evasion",
+        "offensive-evil-twin",
+        "offensive-exploit-dev-course",
+        "offensive-exploit-development",
+        "offensive-fast-checking",
+        "offensive-file-upload",
+        "offensive-fuzzing",
+        "offensive-fuzzing-course",
+        "offensive-graphql",
+        "offensive-idor",
+        "offensive-initial-access",
+        "offensive-iot",
+        "offensive-jwt",
+        "offensive-k8s-attacks",
+        "offensive-keylogger-arch",
+        "offensive-krack-fragattacks",
+        "offensive-lateral-movement",
+        "offensive-linux-privesc",
+        "offensive-lorawan-sub-ghz",
+        "offensive-mitigations",
+        "offensive-mobile",
+        "offensive-netexec",
+        "offensive-network-attacks",
+        "offensive-oauth",
+        "offensive-open-redirect",
+        "offensive-osint",
+        "offensive-osint-methodology",
+        "offensive-parameter-pollution",
+        "offensive-persistence",
+        "offensive-phishing",
+        "offensive-race-condition",
+        "offensive-rce",
+        "offensive-reporting",
+        "offensive-request-smuggling",
+        "offensive-shellcode",
+        "offensive-social-engineering",
+        "offensive-sqli",
+        "offensive-ssrf",
+        "offensive-ssti",
+        "offensive-supply-chain",
+        "offensive-tls-attacks",
+        "offensive-toctou",
+        "offensive-vuln-classes",
+        "offensive-waf-bypass",
+        "offensive-wifi",
+        "offensive-wifi-recon",
+        "offensive-windows-boundaries",
+        "offensive-windows-mitigations",
+        "offensive-windows-privesc",
+        "offensive-wpa-enterprise",
+        "offensive-wpa2-psk",
+        "offensive-wpa3-sae",
+        "offensive-wps",
+        "offensive-xss",
+        "offensive-xxe",
+        "offensive-z-wave",
+        "offensive-zigbee-thread-matter",
+        "okta-attack",
+        "ops-proxyns",
+        "origin-ip-discovery",
+        "osint-methodology",
+        "password-spray-methodology",
+        "pentest-playbook",
+        "phpinfo-to-rce",
+        "port-mass-scan",
+        "port-service-discovery",
+        "recon-playbook",
+        "recon-sector",
+        "recon-sector-expansion",
+        "redteam-mindset",
+        "redteam-report-template",
+        "s3-minio-content-type-xss",
+        "saml-sso-attack",
+        "scada-hikvision-isapi",
+        "sector-recon-methodology",
+        "security-arsenal",
+        "source-leak-hunt",
+        "staging-subdomain-hunt",
+        "stealth-browser-launch",
+        "subdomain-enumeration",
+        "subdomain-takeover-hunt",
+        "supply-chain-attack-recon",
+        "tls-fingerprint-impersonation",
+        "unauth-api-flow-hijack",
+        "vhost-enumeration",
+        "visual-recon",
+        "vmware-vcenter-attack",
+        "web-enumeration",
+        "web2-recon",
+        "web3-audit",
+        "wordpress-cors-xmlrpc-rce-chain",
+        "wordpress-full-compromise",
+        "wordpress-plugin-hunt",
+        "wp-mass-recon",
+        "wp-plugin-automation",
+        "wp-plugin-cve-hunt",
+        "wp-plugin-rest-auth-bypass",
+        "xmlrpc-exploitation",
+        "zimbra-attack"
+      ]
+    }
+  ]
+}

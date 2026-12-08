@@ -132,6 +132,7 @@ internal fun estimatePreparedRequestContextUsage(
             else -> systemTools += count
         }
     }
+    val toolGuidance = systemTools + mcpTools + skills
     if (ModelAbility.TOOL in model.abilities) {
         tools.forEach { tool ->
             // Parameters are inspected only for counts, without logging/storing their contents.
@@ -147,7 +148,6 @@ internal fun estimatePreparedRequestContextUsage(
             }
         }
     }
-    val toolGuidance = toolSystemPrompts.sumOf { estimateTextTokens(it.second) }
     val systemTokens = preparedMessages.filter { it.role == MessageRole.SYSTEM }
         .sumOf { message -> message.parts.filterIsInstance<UIMessagePart.Text>().sumOf { estimateTextTokens(it.text) } }
     val remainingSystem = (systemTokens - toolGuidance).coerceAtLeast(0)

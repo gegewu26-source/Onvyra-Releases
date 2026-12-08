@@ -1,52 +1,57 @@
 # 更新日志 · Changelog
 
-每个版本的安装包、源码和当版说明见 [GitHub Releases](https://github.com/gegewu26-source/Onvyra-Releases/releases)。新版本记录放在本页顶部，旧记录按时间保留。
-
-版本号格式为 `主版本.次版本-reader.N`，其中 `N` 随每次对外发布递增。
+[简体中文说明](README_ZH_CN.md) · [English README](README.md) · [GitHub Releases](https://github.com/gegewu26-source/Onvyra-Releases/releases)
 
 <!--
-新增版本时复制下面的模板块，替换版本号与内容后放在本页顶部（在分隔线之后、上一个版本之前）。
-只保留有内容的分类，空分类整段删掉。分类名称保持固定，方便按类型筛选和检索。
+发布维护 / Release maintenance
 
-## X.Y.Z-reader.N
+将新的公开版本放在现有版本之前。标题固定为 <version>-reader.<number>，发布日期以 GitHub Release 实际日期为准。
+中英文按相同顺序记录同一组变化，仅填写有内容的分类。README 用于介绍当前功能，版本间的变化写在这里。
+同一 Release 附上对应源码、实际提供的 APK 和 SHA-256 校验值。启用应用内更新时，按 docs/local-configuration.md 更新签名清单。
 
-发布日期：YYYY-MM-DD
+Place each public release above the previous one. Use <version>-reader.<number> and the actual GitHub Release date.
+Keep both languages synchronized and omit empty groups. Describe current capabilities in the READMEs and changes between versions here.
+Attach corresponding source, the APKs offered for the release, and their SHA-256 checksums. Follow docs/local-configuration.md for the signed in-app update manifest.
 
-### 新增
-- 新功能或新入口，一句一条，说明用户能做什么，不写实现细节。
+## <version>-reader.<number>
 
-### 改进
-- 已有功能的体验、性能、体积、功耗等变化。
+YYYY-MM-DD
 
-### 修复
-- 已确认并修正的问题，写明现象，必要时写上影响范围。
+### 简体中文
 
-### 兼容性
-- 最低系统版本、安装包架构、签名、数据迁移、API 变化等需要用户注意的事项。
+- 功能
+- 体验与性能
+- 修复
+- 兼容性或已知问题
 
-### 已知问题
-- 本版尚未解决、用户可能遇到的问题，以及可用的临时办法。
+### English
+
+- Features
+- Experience and performance
+- Fixes
+- Compatibility or known issues
 -->
 
----
+## 2.7.5-reader.75
 
-## 2.7.2-reader.72
+### 简体中文
 
-发布日期：2026-11-21
+Onvyra 首次公开源码，采用 [AGPL-3.0](LICENSE)。完整功能见[中文 README](README_ZH_CN.md)。
 
-本次发布首次将完整源码与安装包一同公开，仓库说明提供英文、简体中文、繁体中文和日语版本。
+- 阅读器支持笔趣阁等书源，可搜索小说、漫画和有声书，使用书架、书签、换源和文字小说离线缓存。
+- 网盘支持解析分享、浏览目录、按平台转存，以及断点续传和下载管理。
+- 可搜索电影和电视剧，选集、换源并在聊天内播放。支持适配的社交视频分享链接和抖音合集。
+- 提供 Android 应用分析与验证技能、网页及 PDF 读取、MCP、本地工作区和经授权的手机操控。
+- 支持子代理分工、持续目标、计划确认与定时任务，以及 AI 媒体创作、语音和电脑浏览器访问。
+- 应用最低支持 Android 8.0，适配 `arm64-v8a` 和 `x86_64`。
 
-### 改进
+### English
 
-- 将较大的内置图片改为无损 WebP，减少安装包体积。
-- 减少流式回复和长对话压缩中的本地重复处理。
-- 优化书源搜索结果的排序计算，沿用原有排序规则。
+Onvyra's first public source release under the [AGPL-3.0](LICENSE). See the [English README](README.md) for the complete feature list.
 
-### 兼容性
-
-- 最低支持 Android 8.0。
-- 设备安装包分为 ARM64 和 x86_64 两种架构，另提供同时包含两者的 universal 包。
-- 使用正式发布证书签名，可覆盖安装此前同证书签名的正式版本；debug 签名的旧安装需先导出数据再重新安装。
-- 源码包随本版本一同提供，对应 AGPL-3.0 的源码获取要求。
-
-<!-- 旧版本记录按时间顺序追加在本行下方，保持与上面相同的分类结构。 -->
+- Search Biquge and other sources for novels, comics, and audiobooks. Use the bookshelf, bookmarks, source switching, and offline caching for text novels.
+- Resolve cloud-drive shares, browse directories, save files to supported drives, and manage resumable downloads.
+- Find movies and TV shows, choose episodes, switch sources, and play media in chat. Supported shares include social video links and Douyin collections.
+- Use Android app analysis and verification Skills, web and PDF extraction, MCP, local workspaces, and authorized device control.
+- Delegate tasks to subagents, pursue persistent goals, approve plans, and schedule tasks. Use AI media creation, voice features, and desktop browser access.
+- Requires Android 8.0 or later and supports `arm64-v8a` and `x86_64`.

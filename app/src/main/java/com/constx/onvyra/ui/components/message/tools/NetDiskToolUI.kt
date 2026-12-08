@@ -25,17 +25,23 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Download01
+import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.Link01
 import java.util.Locale
 
 /** Uses only this call's public snapshot; account material and other chats' tasks stay local. */
 internal class NetDiskToolUI(override val toolName: String) : ToolUIRenderer {
     override fun icon(context: ToolUIContext): ImageVector =
-        if (toolName == "netdisk_parse") HugeIcons.Link01 else HugeIcons.Download01
+        when (toolName) {
+            "netdisk_parse" -> HugeIcons.Link01
+            "netdisk_save" -> HugeIcons.Folder01
+            else -> HugeIcons.Download01
+        }
 
     @Composable
     override fun title(context: ToolUIContext): String = when (toolName) {
         "netdisk_parse" -> "解析网盘分享"
+        "netdisk_save" -> "转存到网盘"
         "netdisk_download" -> "提交网盘下载"
         else -> "查询网盘下载状态"
     }
@@ -62,6 +68,7 @@ internal class NetDiskToolUI(override val toolName: String) : ToolUIRenderer {
     companion object {
         val all: List<ToolUIRenderer> = listOf(
             NetDiskToolUI("netdisk_parse"),
+            NetDiskToolUI("netdisk_save"),
             NetDiskToolUI("netdisk_download"),
             NetDiskToolUI("netdisk_download_status"),
         )
@@ -102,6 +109,8 @@ private fun NetDiskResultContent(
         val heading = when {
             status == "error" -> "操作未完成"
             action == "download" && !hasTasks -> "未提交下载任务"
+            action == "save" && status == "partial" -> "部分文件已转存"
+            action == "save" && status == "saved" -> "文件已转存到网盘"
             status == "partial" -> "部分下载任务已提交"
             status == "submitted" -> "下载任务已提交"
             action == "parse" -> "已解析 ${files.size} 项"
@@ -113,6 +122,14 @@ private fun NetDiskResultContent(
         result.text("message")?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, maxLines = if (preview) 6 else 3,
                 overflow = TextOverflow.Ellipsis)
+        }
+        if (action == "save") {
+            val counts = listOfNotNull(
+                result.bytes("saved")?.let { "新转存 $it" },
+                result.bytes("skipped")?.let { "已转存 $it" },
+                result.bytes("failed")?.let { "未确认 $it" },
+            )
+            if (counts.isNotEmpty()) Text(counts.joinToString(" · "), style = MaterialTheme.typography.labelSmall)
         }
         if (action == "download") {
             val counts = listOfNotNull(

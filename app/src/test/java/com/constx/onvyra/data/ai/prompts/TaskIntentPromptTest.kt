@@ -59,10 +59,11 @@ class TaskIntentPromptTest {
 
     @Test
     fun `share download requests use the local builtin without manual page navigation`() {
-        val prompt = buildTaskIntentPrompt(setOf("netdisk_parse", "netdisk_download", "netdisk_download_status"))
+        val prompt = buildTaskIntentPrompt(setOf("netdisk_parse", "netdisk_save", "netdisk_download", "netdisk_download_status"))
         assertTrue(prompt.contains("call netdisk_download directly with the supplied share text"))
         assertTrue(prompt.contains("Do not ask the user to open the netdisk page"))
-        assertTrue(prompt.contains("only to inspect or parse uses netdisk_parse without downloading"))
+        assertTrue(prompt.contains("netdisk_parse without saving or downloading"))
+        assertTrue(prompt.contains("uses netdisk_save only"))
         assertTrue(prompt.contains("queued status is not completion"))
         assertTrue(prompt.contains("netdisk_download_status before claiming a completed download"))
     }

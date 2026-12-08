@@ -5,6 +5,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoLinkParserTest {
+    @Test fun `copied Douyin short drama text recognizes an escaped link`() {
+        val text = """0.53 复制打开抖音，看看【红果-悸动剧场的作品】花轿一掀 https\://v.douyin.com/S4vF0fDrJfw/ vFh:/ h@B.Ty"""
+        val link = extractVideoLinks(text).single()
+        assertEquals(VideoPlatform.DOUYIN, link.platform)
+        assertEquals("https://v.douyin.com/S4vF0fDrJfw/", link.url)
+    }
+
+    @Test fun `both official playlet share hosts can open the directory directly`() {
+        val id = "7604472147116556322"
+        for (host in listOf("www.douyin.com", "www.iesdouyin.com")) {
+            val url = "https://$host/share/playlet/detail/$id/?share_token=fixture"
+            assertEquals(VideoPlatform.DOUYIN, parseVideoLink(url)?.platform)
+            assertEquals(id, douyinPlayletId(url.toHttpUrl()))
+            assertTrue(isDouyinSeriesPage(id, url.toHttpUrl()))
+        }
+        assertNull(parseVideoLink("https://www.douyin.com/playlet/detail/$id"))
+        assertFalse(isDouyinSeriesPage(id, "https://www.douyin.com.evil.test/share/playlet/detail/$id".toHttpUrl()))
+    }
+
+    @Test fun `series advances only to the immediate episode and retains the directory on single episode resolution`() {
+        val episodes = listOf(VideoSeriesEpisode(2, "2"), VideoSeriesEpisode(3, "3"), VideoSeriesEpisode(5, "5"))
+        val series = VideoSeries("fixture", currentEpisode = 2, episodes = episodes)
+        assertEquals(3, series.nextEpisode()?.number)
+        val source = VideoPlaybackSource("https://example.test/3.mp4", VideoPlaybackKind.DIRECT)
+            .withSeriesEpisode(series, 3)
+        assertEquals(episodes, source.series?.episodes)
+        assertNull(source.series?.nextEpisode())
+        val fresh = source.copy(series = series.copy(currentEpisode = 3, episodes = listOf(VideoSeriesEpisode(4, "4"))))
+            .withSeriesEpisode(series, 3)
+        assertEquals(listOf(2, 3, 4, 5), fresh.series?.episodes?.map { it.number })
+        assertEquals(4, fresh.series?.nextEpisode()?.number)
+    }
+
     @Test fun `Bilibili BV av player pages and page timestamp parameters use official embed`() {
         val bv = parseVideoLink("https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=1m30s&share_source=copy")!!
         assertEquals(VideoPlatform.BILIBILI, bv.platform)

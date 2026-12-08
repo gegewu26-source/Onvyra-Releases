@@ -18,6 +18,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -27,18 +28,29 @@ import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.ModelType
+import me.rerere.ai.provider.isDedicatedImageModel
 import me.rerere.ai.ui.UIMessage
+import com.constx.onvyra.data.ai.localVideoShareRequest
+import com.constx.onvyra.data.model.ChatGoalStatus
+import com.constx.onvyra.service.hasPendingGoalInput
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import com.constx.onvyra.R
+import com.constx.onvyra.data.ai.agentWorkerName
 import com.constx.onvyra.data.datastore.Settings
 import com.constx.onvyra.data.datastore.SettingsStore
 import com.constx.onvyra.data.files.FilesManager
 import com.constx.onvyra.data.model.Assistant
 import com.constx.onvyra.data.model.Avatar
+import com.constx.onvyra.data.model.ChatAgentRunStatus
 import com.constx.onvyra.data.model.ChatExtensionSelection
+import com.constx.onvyra.data.model.ChatCommand
+import com.constx.onvyra.data.model.ChatCommandState
 import com.constx.onvyra.data.model.Conversation
 import com.constx.onvyra.data.model.MessageNode
 import com.constx.onvyra.data.model.NodeFavoriteTarget
@@ -50,6 +62,10 @@ import com.constx.onvyra.data.repository.ConversationRepository
 import com.constx.onvyra.data.repository.FavoriteRepository
 import com.constx.onvyra.service.ChatError
 import com.constx.onvyra.service.ChatService
+import com.constx.onvyra.service.agentRows
+import com.constx.onvyra.service.chatTask
+import com.constx.onvyra.service.hasCurrentPlan
+import com.constx.onvyra.service.userTurnRequestedSubagents
 import com.constx.onvyra.ui.hooks.writeStringPreference
 import com.constx.onvyra.ui.hooks.ChatInputState
 import com.constx.onvyra.ui.components.ai.ContextCapacityState
@@ -70,6 +86,40 @@ class ChatVM(
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(id)
     val conversation: StateFlow<Conversation> = chatService.getConversationFlow(_conversationId)
+    private val selectedCommands = MutableStateFlow<Set<ChatCommand>>(emptySet())
+    internal val modeState: StateFlow<ChatCommandState> = combine(
+        conversation, settingsStore.settingsFlow, selectedCommands, chatService.getAgentRun(_conversationId),
+        chatService.getGenerationJobStateFlow(_conversationId),
+    ) { current, settings, selected, liveRun, job ->
+        val task = current.chatTask
+        val model = settings.getChatModelOf(current)
+        val agentRun = liveRun?.takeIf { run ->
+            job != null && !job.isCompleted && !job.isCancelled && run.status != ChatAgentRunStatus.CANCELLED &&
+                (run.status == ChatAgentRunStatus.PREPARING || current.currentMessages.any { it.id == run.requestId })
+        }
+        val plan = task?.plan?.let {
+            if (it.messageId == null || current.hasCurrentPlan(it)) it
+            else it.copy(text = "", messageId = null)
+        }
+        ChatCommandState(
+            selected = selected,
+            goal = task?.goal,
+            plan = plan,
+            agents = agentRun?.agentRows().orEmpty(),
+            agentAvailable = model != null && model.type == ModelType.CHAT &&
+                !model.isDedicatedImageModel(),
+            agentSessionActive = agentRun != null,
+            agentRunStatus = agentRun?.status,
+            agentRunKey = agentRun?.requestId,
+            agentTools = if (agentRun == null) emptyList() else current.currentMessages.asSequence()
+                .dropWhile { it.id != agentRun.requestId }
+                .drop(1)
+                .takeWhile { it.role != MessageRole.USER }
+                .flatMap { it.getTools().asSequence() }
+                .filter { it.agentWorkerName() != null }
+                .toList(),
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatCommandState())
     val temporaryChatMode: StateFlow<TemporaryChatMode> = chatService.getTemporaryChatModeFlow(_conversationId)
     var chatListInitialized by mutableStateOf(false) // 聊天列表是否已经滚动到底部
 
@@ -296,15 +346,64 @@ class ChatVM(
         if (content.isEmptyInputMessage()) return
         analytics.logEvent("ai_send_message")
 
-        chatService.sendMessage(_conversationId, content, answer)
+        val commands = if (answer) selectedCommands.value else emptySet()
+        chatService.sendChatMessage(_conversationId, content, answer, commands)
+        if (answer) selectedCommands.update { it - commands }
     }
 
-    fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {
+    internal fun canSendLocalVideoWithoutModel(content: List<UIMessagePart>): Boolean {
+        val current = conversation.value
+        val task = current.chatTask
+        return selectedCommands.value.isEmpty() && task?.plan == null &&
+            task?.goal?.status !in setOf(ChatGoalStatus.RUNNING, ChatGoalStatus.WAITING) &&
+            !current.hasPendingGoalInput() &&
+            localVideoShareRequest(UIMessage.user("").copy(parts = content)) != null
+    }
+
+    internal fun selectCommand(command: ChatCommand) {
+        if (command == ChatCommand.AGENT && !modeState.value.agentAvailable) return
+        selectedCommands.update { selected ->
+            val compatible = when (command) {
+                ChatCommand.GOAL -> selected - ChatCommand.PLAN
+                ChatCommand.PLAN -> selected - ChatCommand.GOAL
+                ChatCommand.AGENT -> selected
+            }
+            compatible + command
+        }
+    }
+
+    internal fun clearCommand(command: ChatCommand) {
+        selectedCommands.update { it - command }
+    }
+
+    internal fun pauseGoal() {
+        viewModelScope.launch { chatService.pauseGoal(_conversationId) }
+    }
+
+    internal fun resumeGoal() = chatService.resumeGoal(_conversationId)
+
+    internal fun endGoal() {
+        viewModelScope.launch { chatService.endGoal(_conversationId) }
+    }
+
+    internal fun approvePlan() = chatService.approvePlan(_conversationId)
+
+    internal fun dismissPlan() {
+        viewModelScope.launch { chatService.dismissPlan(_conversationId) }
+    }
+
+    fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid, rerunSubagentTurn: Boolean = false) {
         if (parts.isEmptyInputMessage()) return
         analytics.logEvent("ai_edit_message")
 
         viewModelScope.launch {
-            chatService.editMessage(_conversationId, messageId, parts)
+            val current = conversation.value
+            val original = current.getMessageNodeByMessageId(messageId)?.messages?.firstOrNull { it.id == messageId }
+            val wasSubagentTurn = original?.let(current::userTurnRequestedSubagents) == true
+            val edited = chatService.editMessage(_conversationId, messageId, parts)
+            if (rerunSubagentTurn && edited != null && (wasSubagentTurn || edited.subagentRequested == true)) {
+                chatService.regenerateAtMessage(_conversationId, edited)
+            }
         }
     }
 

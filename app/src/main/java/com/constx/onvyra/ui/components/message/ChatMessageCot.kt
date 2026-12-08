@@ -1,6 +1,8 @@
 package com.constx.onvyra.ui.components.message
 
 import androidx.compose.ui.util.fastForEachIndexed
+import com.constx.onvyra.data.ai.agentWorkerName
+import com.constx.onvyra.data.ai.tools.DELEGATE_SUBTASKS_TOOL
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -37,6 +39,11 @@ sealed interface MessagePartBlock {
     data class ChartBlock(val tool: UIMessagePart.Tool, val index: Int) : MessagePartBlock
     data class GeneratedImagesBlock(val images: List<UIMessagePart.Image>, val index: Int) : MessagePartBlock
 }
+
+internal fun List<UIMessagePart>.mainChatMessageBlocks(): List<MessagePartBlock> =
+    filterNot { part ->
+        part is UIMessagePart.Tool && (part.agentWorkerName() != null || part.toolName == DELEGATE_SUBTASKS_TOOL)
+    }.groupMessageParts()
 
 /**
  * 将 parts 分组成 ThinkingBlock 和 ContentBlock

@@ -59,6 +59,8 @@ data class Settings(
     val ocrModelId: Uuid = Uuid.random(),
     val ocrPrompt: String = DEFAULT_OCR_PROMPT,
     val compressModelId: Uuid = Uuid.random(),
+    val agentWorkerModelId: Uuid? = null,
+    val agentSecondWorkerModelId: Uuid? = null,
     val compressPrompt: String = DEFAULT_COMPRESS_PROMPT,
     val autoCompressContext: Boolean = true,
     // 0 preserves automatic model-based budgeting; positive values are a requested token threshold.
